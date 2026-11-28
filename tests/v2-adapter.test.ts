@@ -910,6 +910,23 @@ describe("V2 adapter", () => {
     expect(history.messages).toEqual([])
     api.dispose()
   })
+
+  test("emits a tick once an on-demand message sync settles", async () => {
+    const fake = fakeContext()
+    fake.messages.set("ses_uncached", [])
+    const api = createV2Api(fake.ctx)
+    let ticks = 0
+    api.event.on("tick", () => {
+      ticks += 1
+    })
+
+    api.state.session.messages("ses_uncached")
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(ticks).toBe(1)
+    api.dispose()
+  })
 })
 
 describe("V2 event contract", () => {

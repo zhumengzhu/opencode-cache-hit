@@ -1,0 +1,189 @@
+import { isAbsolute, resolve } from "node:path"
+import { createComponent, createComputed, createRoot, createSignal, mergeProps, type Component } from "solid-js"
+import { testRender } from "@opentui/solid"
+import type { V2Context, V2Event, V2Message, V2Session } from "../../src/v2/types.ts"
+
+/**
+ * Drives the REAL compiled V2 TUI entry (`setup(ctx)`) the way OpenCode 2's
+ * `Slot` component does:
+ *   `createComponent(claim.render, mergeProps(() => ({ sessionID: sid() })))`
+ *
+ * The sidebar stays mounted while `sessionID` changes `ses_a -> ses_b -> ses_a`
+ * (matching OpenCode's unkeyed `<Show when={session()}>` in `Sidebar`), and
+ * leaving `ses_a` evicts its messages from the reactive store (matching
+ * OpenCode's session eviction).
+ *
+ * Usage: bun --conditions=browser tests/fixtures/session-switch-runner.ts <bundle path>
+ */
+const arg = process.argv[2]
+if (!arg) throw new Error("usage: session-switch-runner.ts <bundle path>")
+const bundlePath = isAbsolute(arg) ? arg : resolve(process.cwd(), arg)
+
+const reactive = createRoot(() => {
+  const [value, setValue] = createSignal(0)
+  let runs = 0
+  createComputed(() => {
+    value()
+    runs++
+  })
+  setValue(1)
+  return runs > 1
+})
+if (!reactive) {
+  throw new Error("no reactive Solid runtime in this process: run with --conditions=browser")
+}
+
+const mod = (await import(bundlePath)) as {
+  default: { id: string; setup: (ctx: V2Context) => () => void }
+}
+
+const now = Date.now()
+const msgA: V2Message = {
+  id: "msg_a1",
+  type: "assistant",
+  agent: "build",
+  model: { id: "alpha-model", providerID: "prov-a" },
+  cost: 0.25,
+  finish: "stop",
+  time: { created: now - 10_000, completed: now - 5_000 },
+  tokens: { input: 100, output: 200, reasoning: 0, cache: { read: 900, write: 0 } },
+}
+const msgB: V2Message = {
+  id: "msg_b1",
+  type: "assistant",
+  agent: "build",
+  model: { id: "beta-model", providerID: "prov-b" },
+  cost: 0.75,
+  finish: "stop",
+  time: { created: now - 8_000, completed: now - 2_000 },
+  tokens: { input: 500, output: 100, reasoning: 0, cache: { read: 500, write: 0 } },
+}
+
+const sessions = new Map<string, V2Session>([
+  [
+    "ses_a",
+    {
+      id: "ses_a",
+      model: { id: "alpha-model", providerID: "prov-a" },
+      cost: 0.25,
+      tokens: { input: 100, output: 200, reasoning: 0, cache: { read: 900, write: 0 } },
+    },
+  ],
+  [
+    "ses_b",
+    {
+      id: "ses_b",
+      model: { id: "beta-model", providerID: "prov-b" },
+      cost: 0.75,
+      tokens: { input: 500, output: 100, reasoning: 0, cache: { read: 500, write: 0 } },
+    },
+  ],
+])
+
+const dbMessages = new Map<string, V2Message[]>([
+  ["ses_a", [msgA]],
+  ["ses_b", [msgB]],
+])
+
+// Reactive store mirrors OpenCode's `data.session.message.list(id)`: starts with
+// `ses_a` loaded; leaving a session evicts its store messages until synced again.
+const [storeMessages, setStoreMessages] = createSignal<Record<string, V2Message[]>>({
+  ses_a: [msgA],
+})
+
+const eventListeners = new Map<string, Set<(event: V2Event) => void>>()
+const emitV2 = (event: V2Event) => {
+  for (const fn of eventListeners.get(event.type) ?? []) fn(event)
+}
+
+type SlotRender = Component<{ sessionID: string }>
+let slotRender: SlotRender | undefined
+
+const ctx: V2Context = {
+  location: { directory: process.cwd() },
+  theme: {},
+  data: {
+    session: {
+      list: () => [...sessions.values()],
+      get: (id) => sessions.get(id),
+      sync: async () => {},
+      invalidate: () => {},
+      message: {
+        list: (id) => storeMessages()[id] ?? [],
+        get: (id, msgId) => (storeMessages()[id] ?? []).find((m) => m.id === msgId),
+        sync: async (id) => {
+          setStoreMessages((prev) => ({ ...prev, [id]: dbMessages.get(id) ?? [] }))
+        },
+      },
+    },
+    location: {
+      provider: { list: () => [], sync: async () => {}, invalidate: () => {} },
+      model: { list: () => [], sync: async () => {}, invalidate: () => {} },
+    },
+    on: (type, handler) => {
+      const set = eventListeners.get(type) ?? new Set()
+      set.add(handler)
+      eventListeners.set(type, set)
+      return () => set.delete(handler)
+    },
+  },
+  client: {
+    message: {
+      list: async ({ sessionID }) => ({
+        data: (dbMessages.get(sessionID) ?? []).slice().reverse(),
+        cursor: { next: null },
+      }),
+    },
+  },
+  ui: {
+    slot: (claim) => {
+      if (claim.append === "sidebar.content") {
+        slotRender = claim.render as SlotRender
+      }
+      return () => {}
+    },
+  },
+}
+
+mod.default.setup(ctx)
+if (!slotRender) throw new Error("plugin did not register sidebar.content")
+
+const [sessionID, setSessionID] = createSignal("ses_a")
+
+const setup = (await testRender(
+  () => createComponent(slotRender as SlotRender, mergeProps(() => ({ sessionID: sessionID() }))) as never,
+  { width: 40, height: 30 },
+)) as unknown as {
+  renderOnce: () => Promise<unknown>
+  captureCharFrame: () => string
+}
+
+const settle = async () => {
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 15))
+    await setup.renderOnce()
+  }
+  return setup.captureCharFrame()
+}
+
+// Record a live TTFT part on ses_a (1.2s after msgA.time.created)
+emitV2({
+  type: "session.text.started",
+  created: (msgA.time?.created ?? now) + 1200,
+  data: { sessionID: "ses_a", assistantMessageID: "msg_a1" },
+})
+
+const frameA1 = await settle()
+
+// Switch ses_a -> ses_b, evicting ses_a from the store (as OpenCode 2 does)
+setStoreMessages({ ses_b: [msgB] })
+setSessionID("ses_b")
+const frameB = await settle()
+
+// Switch back ses_b -> ses_a, evicting ses_b from the store
+setStoreMessages({ ses_a: [msgA] })
+setSessionID("ses_a")
+const frameA2 = await settle()
+
+console.log(JSON.stringify({ pluginId: mod.default.id, frameA1, frameB, frameA2 }))
+process.exit(0)

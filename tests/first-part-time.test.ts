@@ -56,6 +56,17 @@ describe("createFirstPartTimeTracker", () => {
     t.dispose()
     expect(t.handlePart("m3", "text", 1700, "sdk")).toBe(false)
   })
+
+  test("evicts oldest entries when maxEntries is exceeded", () => {
+    const t = createFirstPartTimeTracker({ maxEntries: 2 })
+    t.handlePart("m1", "text", 1100, "sdk")
+    t.handlePart("m2", "text", 1200, "sdk")
+    t.handlePart("m3", "text", 1300, "sdk")
+    expect(t.get().has("m1")).toBe(false)
+    expect(t.getSource("m1")).toBeUndefined()
+    expect(t.get().get("m2")).toBe(1200)
+    expect(t.get().get("m3")).toBe(1300)
+  })
 })
 
 describe("earliestPartStart", () => {

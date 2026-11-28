@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { CacheHitSidebarHost } from "./sidebar-host.tsx"
-import type { TuiApi } from "./types.ts"
 import { createV2Api } from "./v2/adapter.ts"
 import { toThemeRecord } from "./v2/map.ts"
 import { PLUGIN_ID } from "./v2/server.ts"
@@ -9,11 +8,6 @@ import { toTuiApi, type V1TuiApi } from "./v1-map.ts"
 
 export { PLUGIN_ID }
 
-/** Shared by both entrypoints: same host component, same source of config (the host). */
-function sidebar(api: TuiApi, sessionId: string, theme: Record<string, unknown>) {
-  return <CacheHitSidebarHost sessionId={sessionId} theme={theme} api={api} />
-}
-
 /** OpenCode 1: TUI slot API. This path maps legacy events onto `TuiEvent`. */
 export const tui = async (api: V1TuiApi) => {
   const tuiApi = toTuiApi(api)
@@ -21,7 +15,7 @@ export const tui = async (api: V1TuiApi) => {
     order: 56,
     slots: {
       sidebar_content(ctx, props) {
-        return sidebar(tuiApi, props.session_id ?? "", ctx.theme.current)
+        return <CacheHitSidebarHost sessionId={props.session_id ?? ""} theme={ctx.theme.current} api={tuiApi} />
       },
     },
   })
@@ -34,9 +28,14 @@ export const tui = async (api: V1TuiApi) => {
  */
 export const setup = (ctx: V2Context) => {
   const api = createV2Api(ctx)
+  // Do not destructure `props` or pass `props.sessionID` through a helper:
+  // OpenCode 2's Slot mounts `render` once with a reactive `mergeProps` proxy,
+  // so reading `props.sessionID` directly in JSX keeps Solid reactivity alive.
   const unregister = ctx.ui.slot({
     append: "sidebar.content",
-    render: ({ sessionID }) => sidebar(api, sessionID ?? "", toThemeRecord(ctx.theme)),
+    render: (props) => (
+      <CacheHitSidebarHost sessionId={props.sessionID ?? ""} theme={toThemeRecord(ctx.theme)} api={api} />
+    ),
   })
   return () => {
     unregister?.()
