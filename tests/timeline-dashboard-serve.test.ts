@@ -604,6 +604,8 @@ function makeFakeDom(options?: { withCanvas?: boolean }) {
     "subtitle",
     "costNote",
     "summaryGrid",
+    "modelMixMeta",
+    "modelMixRows",
     "thSessionCost",
     "sessionBody",
     "detailBody",
@@ -654,6 +656,15 @@ function makeFakeDom(options?: { withCanvas?: boolean }) {
   return { document, byId }
 }
 
+function runDashboard(html: string) {
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+  expect(scriptMatch).toBeTruthy()
+  const { document, byId } = makeFakeDom()
+  const runner = new Function("document", "fetch", "setInterval", "clearInterval", "setTimeout", "clearTimeout", scriptMatch![1])
+  runner(document, async () => ({ ok: true, status: 304, headers: { get: () => null }, json: async () => ({}) }), () => 1, () => {}, () => 1, () => {})
+  return byId
+}
+
 describe("genHTML (static vs live refresh behavior)", () => {
   test("static HTML omits live toolbar and sets LIVE_MODE = false", () => {
     const html = genHTML([JSON.parse(rec())], DEFAULT_COST)
@@ -661,6 +672,48 @@ describe("genHTML (static vs live refresh behavior)", () => {
     expect(html).not.toContain('id="liveBar"')
     expect(html).not.toContain('id="btnRefresh"')
     expect(html).not.toContain('id="autoRefresh"')
+  })
+
+  test("model mix ranks models by total-token share and shows percentages", () => {
+    const rows = [
+      JSON.parse(rec({ messageKey: "a", modelId: "alpha", input: 300, output: 0, cacheRead: 100, cacheWrite: 0 })),
+      JSON.parse(rec({ messageKey: "b", modelId: "beta", input: 100, output: 0, cacheRead: 0, cacheWrite: 0 })),
+    ]
+    const html = genHTML(rows, DEFAULT_COST, { live: true })
+    expect(html).toContain('id="modelMixRows"')
+    expect(html).toContain("Model Mix")
+
+    const byId = runDashboard(html)
+    expect(byId.get("summaryGrid")!.innerHTML).not.toContain(">Models<")
+
+    const mix = byId.get("modelMixRows")!.innerHTML
+    expect(byId.get("modelMixMeta")!.textContent).toBe("2 models \u00b7 500 tokens")
+    expect(mix).toContain("width:max(2px,80.0%)")
+    expect(mix).toContain("80.0%")
+    expect(mix).toContain("20.0%")
+    expect(mix.indexOf("alpha")).toBeLessThan(mix.indexOf("beta"))
+
+    // README claim: the panel follows filters.
+    byId.get("filterModel")!.value = "beta"
+    ;(byId.get("filterModel")!.dispatch as (t: string) => void)("change")
+    const filtered = byId.get("modelMixRows")!.innerHTML
+    expect(filtered).toContain("beta")
+    expect(filtered).not.toContain("alpha")
+    expect(filtered).toContain("100.0%")
+  })
+
+  test("model mix shows <0.1% for tiny token shares", () => {
+    const rows = [
+      JSON.parse(rec({ messageKey: "a", modelId: "big", input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 })),
+      JSON.parse(rec({ messageKey: "b", modelId: "tiny", input: 1, output: 0, cacheRead: 0, cacheWrite: 0 })),
+    ]
+    const byId = runDashboard(genHTML(rows, DEFAULT_COST, { live: true }))
+    expect(byId.get("modelMixRows")!.innerHTML).toContain("<0.1%")
+  })
+
+  test("model mix shows an empty state when no rows match", () => {
+    const byId = runDashboard(genHTML([], DEFAULT_COST, { live: true }))
+    expect(byId.get("modelMixRows")!.innerHTML).toContain("No model data for the current filters.")
   })
 
   test("live refresh rebuilds filters without duplicating options, preserves user filters, and only extends pinned date range", async () => {
@@ -716,6 +769,7 @@ describe("genHTML (static vs live refresh behavior)", () => {
 
     // Initial state: 1 session, date range pinned to 2026-01-01..2026-01-01, status shows initial timestamp (not "Live")
     expect(byId.get("liveStatus")!.textContent).toMatch(/^Last updated: \d{2}:\d{2}:\d{2}$/)
+    expect(byId.get("modelMixRows")!.innerHTML).toContain("100.0%")
     expect(byId.get("filterDateFrom")!.value).toBe("2026-01-01")
     expect(byId.get("filterDateTo")!.value).toBe("2026-01-01")
     const selSession = byId.get("filterSession")!

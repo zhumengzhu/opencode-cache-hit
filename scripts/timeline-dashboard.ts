@@ -418,6 +418,28 @@ h2{font-size:16px;margin:24px 0 8px;color:#e6edf3;border-bottom:1px solid #30363
 .card .val{font-size:22px;font-weight:600;color:#f0f6fc;margin-top:4px}
 .card .lbl{font-size:12px;color:#8b949e;text-transform:uppercase;letter-spacing:.05em}
 .card .subval{font-size:13px;color:#8b949e;margin-top:2px}
+.model-mix{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px 16px 10px;margin-bottom:16px}
+.model-mix-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:8px}
+.model-mix-title{font-size:14px;font-weight:500;color:#e6edf3}
+.model-mix-meta{font-size:12px;color:#8b949e}
+.mx-rows{display:flex;flex-direction:column;gap:2px}
+.mx-row{display:grid;grid-template-columns:10px minmax(140px,260px) minmax(80px,1fr) 58px 74px;align-items:center;gap:10px;padding:5px 0;font-size:13px}
+.mx-dot{width:8px;height:8px;border-radius:50%;justify-self:center}
+.mx-name{color:#e6edf3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mx-track{height:8px;background:#21262d;border-radius:999px;overflow:hidden}
+.mx-fill{display:block;height:100%;border-radius:999px;transition:width .25s ease}
+.mx-pct{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;color:#f0f6fc}
+.mx-tok{text-align:right;font-variant-numeric:tabular-nums;color:#8b949e;font-size:12px}
+.mx-empty{padding:4px 0 8px;font-size:13px;color:#8b949e}
+@media (max-width:640px){
+  .mx-row{grid-template-columns:10px 1fr 58px;grid-template-areas:"dot name pct" ". track tok";row-gap:5px;column-gap:8px}
+  .mx-dot{grid-area:dot}
+  .mx-name{grid-area:name}
+  .mx-pct{grid-area:pct}
+  .mx-track{grid-area:track}
+  .mx-tok{grid-area:tok}
+}
+@media (prefers-reduced-motion:reduce){.mx-fill{transition:none}}
 .filters{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:16px;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px}
 .filters label{font-size:13px;color:#8b949e;margin-right:4px}
 .filters input,.filters select{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;font-size:13px}
@@ -473,6 +495,14 @@ tr:hover td{background:#1c2128}
 <p class="sub" id="costNote" style="display:none;margin-top:-8px"></p>
 
 <div class="grid" id="summaryGrid"></div>
+
+<div class="model-mix">
+  <div class="model-mix-head">
+    <span class="model-mix-title">Model Mix <span class="tip-trigger" data-tip="Share of total tokens per model. Total tokens = input + output + cache read + cache write, matching the Total Tokens card." style="font-size:11px;color:#8b949e;cursor:help"><span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid #8b949e;border-radius:50%;font-size:10px;font-weight:700;line-height:1;color:#8b949e;font-style:normal;margin-right:1px">!</span></span></span>
+    <span class="model-mix-meta" id="modelMixMeta"></span>
+  </div>
+  <div class="mx-rows" id="modelMixRows"></div>
+</div>
 
 <div class="filters">
   <label>Time</label>
@@ -699,25 +729,83 @@ function scopePillClass(scope) {
 
 function renderSummary(data) {
   var ti = 0, to = 0, tcr = 0, tcw = 0, tc = 0, tt = 0, dyn = 0
-  data.forEach(function(r){ ti+=r.input; to+=r.output; tcr+=r.cacheRead; tcw+=r.cacheWrite; tc+=costOf(r); if (r.dynCost != null) dyn++ })
-  tt = ti+to+tcr+tcw
+  data.forEach(function(r){ ti+=r.input; to+=r.output; tcr+=r.cacheRead; tcw+=r.cacheWrite; tt+=totalTokens(r); tc+=costOf(r); if (r.dynCost != null) dyn++ })
   var hits = hitValues(data)
   var avg = hits.length ? hits.reduce(function(s,h){return s+h},0)/hits.length : 0
   var sessions = [...new Set(data.map(function(r){return r.rootSessionId}).filter(Boolean))].length
-  var models = [...new Set(data.map(function(r){return r.modelId}).filter(Boolean))].join(", ")
   var cls = avg>90 ? "ok" : avg>70 ? "warn" : "err"
   var cards = [
     {l:"Records", v:data.length, s:sessions+" sessions"},
-    {l:"Total Tokens", v:(tt/1e6).toFixed(2)+"M", s:"In "+(ti/1e6).toFixed(2)+"M"},
+    {l:"Total Tokens", v:fmtTokensShort(tt), s:"In "+fmtTokensShort(ti)},
     {l:"Total Input", v:ti.toLocaleString(), s:"Out "+to.toLocaleString()},
     {l:"Cache Read", v:tcr.toLocaleString(), s:"Write "+tcw.toLocaleString()},
     {l:"Avg Hit Rate", v:hits.length?avg.toFixed(1)+"%":"-", s:hits.length+" plottable calls", c:hits.length?cls:""},
     {l:"Total Cost", v:(dyn>0?"\u2248":"")+fmtCost(tc), s:COST_DISPLAY.costUnit !== COST_DISPLAY.currency ? "raw "+COST_DISPLAY.costUnit+" in JSONL" : ""},
-    {l:"Models", v:esc(models)||"(none)", s:""},
     {l:"Date Range", v:data.length?esc(data[0].created.slice(0,10)):"-", s:data.length?"~ "+esc(data[data.length-1].created.slice(0,10)):""}
   ]
   document.getElementById("summaryGrid").innerHTML = cards.map(function(c){
     return '<div class="card"><div class="lbl">'+c.l+'</div><div class="val'+(c.c?" "+c.c:"")+'">'+c.v+'</div>'+(c.s?'<div class="subval">'+c.s+'</div>':"")+'</div>'
+  }).join("")
+}
+
+/* Model Mix: a ranked share-of-tokens list. Color is hashed from the model id, so a model
+   keeps the same color as filters or live data change. */
+var MODEL_COLORS = ["#58a6ff","#3fb950","#d29922","#a371f7","#f85149","#39c5cf","#db61a2","#e3b341","#7ee787","#ff7b72"]
+
+function totalTokens(r) { return r.input + r.output + r.cacheRead + r.cacheWrite }
+
+function fmtTokensShort(n) {
+  if (n >= 1e9) return (n/1e9).toFixed(2)+"B"
+  if (n >= 1e6) return (n/1e6).toFixed(2)+"M"
+  if (n >= 1e3) return (n/1e3).toFixed(1)+"K"
+  return String(n)
+}
+
+function fmtShare(pct) {
+  if (pct > 0 && pct < 0.05) return "<0.1%"
+  return pct.toFixed(1)+"%"
+}
+
+function modelColor(id) {
+  var h = 0
+  for (var i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0
+  return MODEL_COLORS[Math.abs(h) % MODEL_COLORS.length]
+}
+
+function renderModelMix(data) {
+  var agg = {}
+  var total = 0
+  data.forEach(function(r){
+    var id = r.modelId || "(unknown)"
+    var t = totalTokens(r)
+    total += t
+    if (!agg[id]) agg[id] = { tokens: 0, calls: 0 }
+    agg[id].tokens += t
+    agg[id].calls += 1
+  })
+  var models = Object.keys(agg).map(function(id){ return { id: id, tokens: agg[id].tokens, calls: agg[id].calls } })
+  models.sort(function(a, b){ return b.tokens - a.tokens || a.id.localeCompare(b.id) })
+
+  var meta = document.getElementById("modelMixMeta")
+  var rows = document.getElementById("modelMixRows")
+  if (models.length === 0) {
+    meta.textContent = ""
+    rows.innerHTML = '<div class="mx-empty">No model data for the current filters.</div>'
+    return
+  }
+  meta.textContent = models.length + (models.length === 1 ? " model" : " models") + " \u00b7 " + fmtTokensShort(total) + " tokens"
+  rows.innerHTML = models.map(function(m){
+    var pct = total > 0 ? (m.tokens / total) * 100 : 0
+    var color = modelColor(m.id)
+    var barWidth = pct > 0 ? "max(2px," + pct.toFixed(1) + "%)" : "0"
+    var title = m.id + " \u2014 " + m.tokens.toLocaleString() + " tokens across " + m.calls + (m.calls === 1 ? " call" : " calls") + " (" + fmtShare(pct) + ")"
+    return '<div class="mx-row" title="'+esc(title)+'">'+
+      '<span class="mx-dot" style="background:'+color+'" aria-hidden="true"></span>'+
+      '<span class="mx-name">'+esc(m.id)+'</span>'+
+      '<span class="mx-track" aria-hidden="true"><span class="mx-fill" style="width:'+barWidth+';background:'+color+'"></span></span>'+
+      '<span class="mx-pct">'+fmtShare(pct)+'</span>'+
+      '<span class="mx-tok">'+fmtTokensShort(m.tokens)+'</span>'+
+    '</div>'
   }).join("")
 }
 
@@ -1157,6 +1245,7 @@ document.getElementById("detailBody").addEventListener("click", function(e){
 function refresh() {
   var data = getFilteredData()
   renderSummary(data)
+  renderModelMix(data)
   updateSubtitle(data)
   if (chartAvailable()) {
     var series = buildChartSeries(data)
