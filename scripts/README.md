@@ -30,6 +30,8 @@ bun scripts/timeline-dashboard.ts --open                                        
 bun scripts/timeline-dashboard.ts -o /tmp/report.html                              # custom output path
 bun scripts/timeline-dashboard.ts ~/logs/timeline-*.jsonl                          # globs expanded by script
 bun scripts/timeline-dashboard.ts --output /tmp/report.html --open                 # combined
+bun scripts/timeline-dashboard.ts --serve                                          # live HTTP server on 127.0.0.1:8787
+bun scripts/timeline-dashboard.ts --serve --port 9000 --open                       # custom port + open browser
 ```
 
 Default output: `/tmp/timeline-dashboard-YYYY-MM-DD-HHmmss.html` (timestamp suffix to avoid overwrites).
@@ -74,15 +76,16 @@ bun scripts/timeline-dashboard.ts  →  /tmp/timeline-dashboard-YYYY-MM-DD-HHmms
 - Pros: No server needed, zero runtime deps, can email/share the file
 - Cons: Snapshot only — re-run to refresh data
 
-**Option B (live server):**
-Starts an HTTP server; the browser fetches JSONL via `fetch("/api/logs")`.
+**Option B (`--serve` — live HTTP server):**
+Starts a local Bun HTTP server (`127.0.0.1:8787` by default, configurable via `--port` / `--host`) that serves the dashboard at `/` and live JSONL data at `/api/data` (with `ETag` / `304 Not Modified` so unchanged files are not re-parsed). Includes a manual **Refresh** button and **Auto** interval selector (`Off` / `5s` / `15s` / `30s`) while preserving active filters and expanded rows.
 
-```
-bun scripts/timeline-dashboard.ts serve  →  http://localhost:PORT
+```bash
+bun scripts/timeline-dashboard.ts --serve                         # remote host
+ssh -L 8787:127.0.0.1:8787 <remote>                               # local SSH tunnel → http://127.0.0.1:8787
 ```
 
-- Pros: Live reload — refresh the page to see new logs
-- Cons: Must keep a process running, cannot send the page as a file
+- Pros: Manual/auto live refresh, works over SSH port forwarding, starts cleanly even before logs exist
+- Cons: Keeps a foreground process running; use Option A to share a standalone snapshot file
 
 ## `plot-hit-rate.ts` (Bun, no install)
 

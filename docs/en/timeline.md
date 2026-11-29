@@ -323,6 +323,9 @@ bun scripts/plot-hit-rate.ts "$LOG" --by-root -o /tmp/hit-multi.svg
 # dynamicPricing rules from cache-hit.json — injected as `dynCost`, shown
 # with ≈ and counted in charts/totals when it differs from the original cost
 bun scripts/timeline-dashboard.ts --open
+
+# live HTTP server (manual/auto refresh, SSH tunnel friendly; default 127.0.0.1:8787)
+bun scripts/timeline-dashboard.ts --serve
 ```
 
 When OpenCode reports `msg.cost: 0` (e.g. unpriced ACP backends) and `dynamicPricing` explicitly configures a rate for that model, the collector also fills JSONL `cost` in USD directly on write.

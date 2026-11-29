@@ -337,6 +337,9 @@ bun scripts/plot-hit-rate.ts $LOG --by-root -o /tmp/hit-multi.svg
 # 读取 ~/.config/opencode/opencode.json / opencode.jsonc（若存在）及 cache-hit.json 中的
 # dynamicPricing 规则重算成本——注入为 `dynCost`，与原值不同时以 ≈ 展示并计入图表/合计
 bun scripts/timeline-dashboard.ts --open
+
+# 实时 HTTP 服务模式（支持手动/定时刷新，可直接走 SSH 端口转发；默认 127.0.0.1:8787）
+bun scripts/timeline-dashboard.ts --serve
 ```
 
 当 OpenCode 上报 `msg.cost: 0`（如未定价的 ACP 后端）且 `dynamicPricing` 对该模型显式配置了单价时，collector 也会在写入 JSONL 时直接按 USD 计算并填充 `cost`。

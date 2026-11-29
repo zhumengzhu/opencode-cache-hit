@@ -6,8 +6,10 @@
  *   bun scripts/timeline-dashboard.ts ~/logs/timeline-*.jsonl             # globs expanded by script
  *   bun scripts/timeline-dashboard.ts --open                              # open browser after write
  *   bun scripts/timeline-dashboard.ts -o /tmp/report.html                 # custom output
+ *   bun scripts/timeline-dashboard.ts --serve                             # live HTTP server (127.0.0.1:8787)
+ *   bun scripts/timeline-dashboard.ts --serve --port 9000 --open          # live server + open browser
  *
- * Default output: /tmp/timeline-dashboard-YYYY-MM-DD-HHmmss.html
+ * Default static output: /tmp/timeline-dashboard-YYYY-MM-DD-HHmmss.html
  * Browser is NOT opened unless you pass --open.
  */
 
@@ -118,35 +120,63 @@ function timestampSuffix(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
 }
 
-function parseArgs(argv: string[]) {
+export type ParsedArgs = {
+  patterns: string[]
+  output: string
+  open: boolean
+  serve: boolean
+  host: string
+  port: number
+  help: boolean
+}
+
+const USAGE =
+  "usage: bun scripts/timeline-dashboard.ts [files...] [-o path] [--open] [--serve] [--port N] [--host ADDR]\n" +
+  "  -o, --output  write static HTML to a custom path (default: /tmp/timeline-dashboard-<ts>.html)\n" +
+  "  --open        open the HTML file or server URL in the default browser (macOS/Linux/Windows)\n" +
+  "  --serve       start a live HTTP server with manual/auto refresh (works over SSH tunnels)\n" +
+  "  --port N      port for --serve (default: 8787; 0 for an ephemeral port)\n" +
+  "  --host ADDR   bind address for --serve (default: 127.0.0.1)"
+
+export function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = []
   let output = `/tmp/timeline-dashboard-${timestampSuffix()}.html`
   let open = false
+  let serve = false
+  let host = "127.0.0.1"
+  let port = 8787
+  let help = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === "-o" || a === "--output") {
       const next = argv[++i]
-      if (!next) {
-        console.error("error: -o/--output requires a path")
-        process.exit(1)
-      }
+      if (!next) throw new Error("-o/--output requires a path")
       output = next
     } else if (a === "--open") {
       open = true
+    } else if (a === "--serve") {
+      serve = true
+    } else if (a === "--port") {
+      const next = argv[++i]
+      if (!next || !/^\d+$/.test(next)) throw new Error("--port requires an integer between 0 and 65535")
+      const n = Number(next)
+      if (!Number.isInteger(n) || n < 0 || n > 65535) {
+        throw new Error("--port requires an integer between 0 and 65535")
+      }
+      port = n
+    } else if (a === "--host") {
+      const next = argv[++i]
+      if (!next) throw new Error("--host requires an address")
+      host = next
     } else if (a === "-h" || a === "--help") {
-      console.error(
-        "usage: bun scripts/timeline-dashboard.ts [files...] [-o path] [--open]\n" +
-          "  --open   open the HTML file in the default browser (macOS/Linux/Windows)",
-      )
-      process.exit(0)
+      help = true
     } else if (a.startsWith("-")) {
-      console.error(`error: unknown option ${a}`)
-      process.exit(1)
+      throw new Error(`unknown option ${a}`)
     } else {
       positional.push(a)
     }
   }
-  return { patterns: positional, output, open }
+  return { patterns: positional, output, open, serve, host, port, help }
 }
 
 function expandUserPath(p: string): string {
@@ -286,9 +316,27 @@ function embedJson(json: string): string {
   return json.replace(/</g, "\\u003c")
 }
 
-function genHTML(data: LlmCallRecord[], cost: CostDisplayEmbed): string {
+export function genHTML(
+  data: LlmCallRecord[],
+  cost: CostDisplayEmbed,
+  options?: { live?: boolean },
+): string {
+  const live = options?.live === true
   const jsonData = embedJson(JSON.stringify(data))
   const jsonCost = embedJson(JSON.stringify(cost))
+  const liveBarHtml = live
+    ? `<div class="live-bar" id="liveBar">
+  <button type="button" id="btnRefresh">Refresh</button>
+  <label for="autoRefresh">Auto</label>
+  <select id="autoRefresh">
+    <option value="0" selected>Off</option>
+    <option value="5000">5s</option>
+    <option value="15000">15s</option>
+    <option value="30000">30s</option>
+  </select>
+  <span class="muted" id="liveStatus"></span>
+</div>`
+    : ""
 
   const parts = `<!DOCTYPE html>
 <html lang="en">
@@ -344,11 +392,21 @@ tr:hover td{background:#1c2128}
 .dg-value{font-size:13px;color:#e6edf3;font-family:"SF Mono",monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dg-value pre{white-space:pre-wrap;word-break:break-all;margin:0}
 .tip-box{position:fixed;max-width:360px;padding:8px 12px;background:#1c2128;border:1px solid #30363d;border-radius:6px;font-size:12px;line-height:1.5;color:#e6edf3;pointer-events:none;z-index:999;display:none;box-shadow:0 4px 12px rgba(0,0,0,.4)}
+.header-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px}
+.header-row h1{margin-bottom:0}
+.live-bar{display:flex;align-items:center;gap:8px;font-size:13px}
+.live-bar label{color:#8b949e}
+.live-bar button,.live-bar select{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:5px 10px;font-size:13px;cursor:pointer}
+.live-bar button:hover{background:#30363d}
+.live-bar button:disabled{opacity:.6;cursor:default}
 </style>
 </head>
 <body>
 
-<h1>Timeline Dashboard</h1>
+<div class="header-row">
+  <h1>Timeline Dashboard</h1>
+  TMPL_LIVE_BAR
+</div>
 <p class="sub" id="subtitle">Loading...</p>
 <p class="sub" id="costNote" style="display:none;margin-top:-8px"></p>
 
@@ -432,6 +490,7 @@ tr:hover td{background:#1c2128}
 
 <script>
 var RAW_DATA = TMPL_DATA
+var LIVE_MODE = TMPL_LIVE_MODE
 var EXPAND_FIELDS = ["schema","producer","recordedAt","sessionId","rootSessionId","scope","messageKey","modelId","created","completedAt","durationMs","isComplete","input","output","reasoning","cacheRead","cacheWrite","cost","hitPercent","skippedForHit","skippedForMetrics","ttftMs","ttftSource","tps","tpot","itlP50","itlP90","itlCount","finish","toolDurations"]
 
 function fmtTtft(ms) { if (ms == null) return "-"; return ms < 1000 ? ms + "ms" : (ms / 1000).toFixed(1) + "s" }
@@ -551,6 +610,10 @@ function renderSummary(data) {
 }
 
 function updateSubtitle(data) {
+  if (RAW_DATA.length === 0 && LIVE_MODE) {
+    document.getElementById("subtitle").textContent = "0 records — waiting for timeline logs..."
+    return
+  }
   var sessions = [...new Set(data.map(function(r){return r.rootSessionId}).filter(Boolean))]
   var models = [...new Set(data.map(function(r){return r.modelId}).filter(Boolean))]
   var producers = [...new Set(data.map(function(r){return r.producer || "unknown"}))]
@@ -559,25 +622,56 @@ function updateSubtitle(data) {
     (models.length?", "+models.join(", "):"")
 }
 
-function setFullDateRange() {
-  if (RAW_DATA.length === 0) return
-  var dates = RAW_DATA.map(function(r){return r.created.slice(0,10)}).filter(function(d,i,a){return a.indexOf(d)===i}).sort()
-  document.getElementById("filterDateFrom").value = dates[0]
-  document.getElementById("filterDateTo").value = dates[dates.length-1]
+var lastMaxDate = ""
+
+function uniqueSortedDates() {
+  return RAW_DATA.map(function(r){return r.created.slice(0,10)}).filter(function(d,i,a){return a.indexOf(d)===i}).sort()
 }
 
-function populateFilters() {
+function setFullDateRange() {
+  if (RAW_DATA.length === 0) return
+  var dates = uniqueSortedDates()
+  document.getElementById("filterDateFrom").value = dates[0]
+  document.getElementById("filterDateTo").value = dates[dates.length-1]
+  lastMaxDate = dates[dates.length-1]
+}
+
+function rebuildSelect(sel, values, labelFn, preserve) {
+  var prev = preserve ? sel.value : "all"
+  sel.options.length = 0
+  var allOpt = document.createElement("option")
+  allOpt.value = "all"
+  allOpt.textContent = "All"
+  sel.appendChild(allOpt)
+  values.forEach(function(v){
+    var o = document.createElement("option")
+    o.value = v
+    o.textContent = labelFn ? labelFn(v) : v
+    sel.appendChild(o)
+  })
+  sel.value = (preserve && (prev === "all" || values.indexOf(prev) !== -1)) ? prev : "all"
+}
+
+function populateFilters(preserve) {
   var sessions = [...new Set(RAW_DATA.filter(function(r){return r.rootSessionId}).map(function(r){return r.rootSessionId}))].sort()
   var models = [...new Set(RAW_DATA.filter(function(r){return r.modelId}).map(function(r){return r.modelId}))].sort()
   var producers = [...new Set(RAW_DATA.map(function(r){return r.producer || "unknown"}))].sort()
-  var selS = document.getElementById("filterSession")
-  sessions.forEach(function(s){ var o=document.createElement("option"); o.value=s; o.textContent=shortSession(s); selS.appendChild(o) })
-  var selM = document.getElementById("filterModel")
-  models.forEach(function(m){ var o=document.createElement("option"); o.value=m; o.textContent=m; selM.appendChild(o) })
-  var selP = document.getElementById("filterProducer")
-  producers.forEach(function(p){ var o=document.createElement("option"); o.value=p; o.textContent=p; selP.appendChild(o) })
+  rebuildSelect(document.getElementById("filterSession"), sessions, shortSession, preserve)
+  rebuildSelect(document.getElementById("filterModel"), models, null, preserve)
+  rebuildSelect(document.getElementById("filterProducer"), producers, null, preserve)
   if (RAW_DATA.length > 0) {
-    setFullDateRange()
+    if (!preserve) {
+      setFullDateRange()
+    } else {
+      var dates = uniqueSortedDates()
+      var newMin = dates[0]
+      var newMax = dates[dates.length-1]
+      var fromEl = document.getElementById("filterDateFrom")
+      var toEl = document.getElementById("filterDateTo")
+      if (!fromEl.value) fromEl.value = newMin
+      if (!toEl.value || toEl.value === lastMaxDate) toEl.value = newMax
+      lastMaxDate = newMax
+    }
   }
   updateSubtitle(RAW_DATA)
 }
@@ -920,16 +1014,208 @@ document.getElementById("filterReset").addEventListener("click", function(){
 })
 
 applyCostLabels()
-populateFilters()
+populateFilters(false)
 applySortIndicators()
 refresh()
+
+if (LIVE_MODE) {
+  var lastEtag = null
+  var liveInFlight = false
+  var autoTimer = null
+  var btnRefresh = document.getElementById("btnRefresh")
+  var selAuto = document.getElementById("autoRefresh")
+  var liveStatus = document.getElementById("liveStatus")
+
+  function fmtClock(iso) {
+    var d = iso ? new Date(iso) : new Date()
+    if (isNaN(d.getTime())) d = new Date()
+    var pad = function(n){ return String(n).padStart(2, "0") }
+    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds())
+  }
+
+  function setLastUpdated(iso) {
+    if (liveStatus) liveStatus.textContent = "Last updated: " + fmtClock(iso)
+  }
+
+  setLastUpdated()
+
+  function applyLiveData(payload) {
+    RAW_DATA = Array.isArray(payload.records) ? payload.records : []
+    if (payload.cost) {
+      COST_DISPLAY = ensureCostDisplay(payload.cost)
+      applyCostLabels()
+    }
+    populateFilters(true)
+    refresh()
+  }
+
+  function fetchLiveData() {
+    if (liveInFlight) return
+    liveInFlight = true
+    if (btnRefresh) btnRefresh.disabled = true
+    if (liveStatus) liveStatus.textContent = "Refreshing..."
+    var headers = lastEtag ? { "If-None-Match": lastEtag } : {}
+    Promise.resolve(fetch("/api/data", { headers: headers, cache: "no-store" }))
+      .then(function(res){
+        if (res.status === 304) {
+          setLastUpdated()
+          return null
+        }
+        if (!res.ok) throw new Error("HTTP " + res.status)
+        var etag = res.headers && res.headers.get("etag")
+        if (etag) lastEtag = etag
+        return res.json().then(function(payload){
+          applyLiveData(payload)
+          setLastUpdated(payload.updatedAt)
+        })
+      })
+      .catch(function(){
+        if (liveStatus) liveStatus.textContent = "Refresh failed"
+      })
+      .finally(function(){
+        liveInFlight = false
+        if (btnRefresh) btnRefresh.disabled = false
+      })
+  }
+
+  if (btnRefresh) btnRefresh.addEventListener("click", fetchLiveData)
+  if (selAuto) {
+    selAuto.addEventListener("change", function(){
+      if (autoTimer != null) { clearInterval(autoTimer); autoTimer = null }
+      var ms = parseInt(selAuto.value, 10)
+      if (ms > 0) autoTimer = setInterval(fetchLiveData, ms)
+    })
+  }
+}
 </script>
 </body>
 </html>`.split("TMPL_DATA")
   if (parts.length !== 2) throw new Error("TMPL_DATA placeholder count mismatch")
-  const costParts = parts[1].split("TMPL_COST")
+  const liveBarParts = parts[0].split("TMPL_LIVE_BAR")
+  if (liveBarParts.length !== 2) throw new Error("TMPL_LIVE_BAR placeholder count mismatch")
+  const liveModeParts = parts[1].split("TMPL_LIVE_MODE")
+  if (liveModeParts.length !== 2) throw new Error("TMPL_LIVE_MODE placeholder count mismatch")
+  const costParts = liveModeParts[1].split("TMPL_COST")
   if (costParts.length !== 2) throw new Error("TMPL_COST placeholder count mismatch")
-  return parts[0] + jsonData + costParts[0] + jsonCost + costParts[1]
+  return (
+    liveBarParts[0] +
+    liveBarHtml +
+    liveBarParts[1] +
+    jsonData +
+    liveModeParts[0] +
+    (live ? "true" : "false") +
+    costParts[0] +
+    jsonCost +
+    costParts[1]
+  )
+}
+
+function loadCostContext(): { embed: CostDisplayEmbed; format: (n: number) => string } {
+  try {
+    const cost = normalizeCostDisplay(loadPluginConfig().cost)
+    return {
+      embed: normalizeCostDisplayEmbed(cost),
+      format: createCostFormatter(cost),
+    }
+  } catch {
+    const cost = normalizeCostDisplay(null)
+    return { embed: normalizeCostDisplayEmbed(cost), format: createCostFormatter(cost) }
+  }
+}
+
+function configWatchPaths(): string[] {
+  const paths = [
+    `${homedir()}/.config/opencode/cache-hit.json`,
+    process.env.OPENCODE_CONFIG ?? `${homedir()}/.config/opencode/opencode.json`,
+    `${homedir()}/.config/opencode/opencode.jsonc`,
+  ]
+  return paths.filter((p) => existsSync(p))
+}
+
+function computeFilesEtag(paths: string[]): string {
+  const sigs: string[] = []
+  for (const p of [...paths, ...configWatchPaths()]) {
+    try {
+      const s = statSync(p)
+      sigs.push(`${p}:${s.size}:${s.mtimeMs}`)
+    } catch {
+      sigs.push(`${p}:missing`)
+    }
+  }
+  return `"${Bun.hash(sigs.join("|")).toString(16)}"`
+}
+
+async function loadSnapshot(patterns: string[]) {
+  const paths = await resolveInputPaths(patterns)
+  const etag = computeFilesEtag(paths)
+  const records = paths.length > 0 ? await loadRecords(paths) : []
+  if (records.length > 0) {
+    const providers = loadOpencodeProviders()
+    const rules = loadPluginConfig().dynamicPricing
+    injectDynamicCosts(records, providers, rules)
+  }
+  const { embed: cost } = loadCostContext()
+  return { paths, etag, records, cost, updatedAt: new Date().toISOString() }
+}
+
+export function createDashboardFetch(options: { patterns: string[] }): (req: Request) => Promise<Response> {
+  return async (req: Request): Promise<Response> => {
+    const url = new URL(req.url)
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      return new Response("Method Not Allowed", { status: 405 })
+    }
+    if (url.pathname === "/" || url.pathname === "/index.html") {
+      const { records, cost } = await loadSnapshot(options.patterns)
+      const html = genHTML(records, cost, { live: true })
+      return new Response(html, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      })
+    }
+    if (url.pathname === "/api/data") {
+      const paths = await resolveInputPaths(options.patterns)
+      const etag = computeFilesEtag(paths)
+      if (req.headers.get("if-none-match") === etag) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            ETag: etag,
+            "Cache-Control": "no-cache",
+          },
+        })
+      }
+      const records = paths.length > 0 ? await loadRecords(paths) : []
+      if (records.length > 0) {
+        const providers = loadOpencodeProviders()
+        const rules = loadPluginConfig().dynamicPricing
+        injectDynamicCosts(records, providers, rules)
+      }
+      const { embed: cost } = loadCostContext()
+      return new Response(
+        JSON.stringify({ records, cost, updatedAt: new Date().toISOString() }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            ETag: etag,
+            "Cache-Control": "no-cache",
+          },
+        },
+      )
+    }
+    return new Response("Not Found", { status: 404 })
+  }
+}
+
+export function startDashboardServer(options: { patterns: string[]; host: string; port: number }) {
+  return Bun.serve({
+    hostname: options.host,
+    port: options.port,
+    fetch: createDashboardFetch({ patterns: options.patterns }),
+  })
 }
 
 function openInBrowser(filePath: string): void {
@@ -942,7 +1228,39 @@ function openInBrowser(filePath: string): void {
 
 /** CLI entry point. Everything above it is import-safe — see tests/timeline-dashboard-loader.test.ts. */
 export async function main(argv: string[]): Promise<void> {
-  const { patterns, output, open } = parseArgs(argv)
+  let parsed: ParsedArgs
+  try {
+    parsed = parseArgs(argv)
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
+    process.exit(1)
+  }
+  if (parsed.help) {
+    console.error(USAGE)
+    process.exit(0)
+  }
+  const { patterns, output, open, serve, host, port } = parsed
+  if (serve) {
+    const server = startDashboardServer({ patterns, host, port })
+    const url = `http://${server.hostname}:${server.port}`
+    console.error(`Serving timeline dashboard at ${url}`)
+    if (server.hostname === "127.0.0.1" || server.hostname === "localhost") {
+      console.error(`  SSH tunnel: ssh -L ${server.port}:127.0.0.1:${server.port} <remote>`)
+    }
+    console.error("Press Ctrl+C to stop.")
+    if (open) {
+      openInBrowser(url)
+      console.error("Opened in browser")
+    }
+    const shutdown = () => {
+      server.stop(true)
+      process.exit(0)
+    }
+    process.on("SIGINT", shutdown)
+    process.on("SIGTERM", shutdown)
+    return
+  }
+
   const paths = await resolveInputPaths(patterns)
   if (paths.length === 0) {
     console.error(
@@ -971,19 +1289,6 @@ export async function main(argv: string[]): Promise<void> {
     const injected = injectDynamicCosts(records, providers, rules)
     if (injected > 0) {
       console.error(`dynamic pricing: recomputed cost for ${injected}/${records.length} records`)
-    }
-  }
-
-  function loadCostContext(): { embed: CostDisplayEmbed; format: (n: number) => string } {
-    try {
-      const cost = normalizeCostDisplay(loadPluginConfig().cost)
-      return {
-        embed: normalizeCostDisplayEmbed(cost),
-        format: createCostFormatter(cost),
-      }
-    } catch {
-      const cost = normalizeCostDisplay(null)
-      return { embed: normalizeCostDisplayEmbed(cost), format: createCostFormatter(cost) }
     }
   }
 
