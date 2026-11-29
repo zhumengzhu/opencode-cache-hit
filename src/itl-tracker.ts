@@ -25,6 +25,7 @@ export type ItlTracker = {
 }
 
 const MAX_SAMPLES = 500
+const MAX_TRACKED_MESSAGES = 200
 
 function quantile(sorted: number[], k: number): number {
   const idx = Math.max(0, Math.ceil(sorted.length * k) - 1)
@@ -39,6 +40,11 @@ export function createItlTracker(): ItlTracker {
     if (!list) {
       list = []
       chunks.set(messageId, list)
+      while (chunks.size > MAX_TRACKED_MESSAGES) {
+        const oldest = chunks.keys().next().value
+        if (oldest === undefined) break
+        chunks.delete(oldest)
+      }
     }
     if (list.length >= MAX_SAMPLES) return
     list.push(timestampMs ?? Date.now())

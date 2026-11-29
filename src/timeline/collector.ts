@@ -26,12 +26,40 @@ export type TimelineCollector = {
   memoryRecords: () => readonly LlmCallRecord[]
 }
 
+const MAX_PARENT_HOPS = 8
 const MAX_COMPLETED_KEYS = 4096
+
+function resolveBackgroundScope(
+  sessionID: string,
+  getParentId: (id: string) => string | null | undefined,
+): { rootSessionId: string; scope: "main" | "child" } | undefined {
+  const firstParent = getParentId(sessionID)
+  if (firstParent === undefined) return undefined
+  if (firstParent === null || firstParent === sessionID) {
+    return { rootSessionId: sessionID, scope: "main" }
+  }
+  const seen = new Set<string>([sessionID, firstParent])
+  let root = firstParent
+  for (let i = 0; i < MAX_PARENT_HOPS; i++) {
+    const next = getParentId(root)
+    if (!next || seen.has(next)) break
+    seen.add(next)
+    root = next
+  }
+  return { rootSessionId: root, scope: "child" }
+}
 
 export function createTimelineCollector(opts: {
   getConfig: () => TimelineConfig
   getRootSessionId: () => string
   getChildIds: () => readonly string[]
+  /**
+   * When provided, background/other-session completions resolve via parent chain:
+   * `string` = parent ID, `null` = confirmed root session, `undefined` = unknown
+   * (session absent from cache or host lacks `session.get` — skipped instead of
+   * misclassifying a child as `main`).
+   */
+  getParentId?: (sessionID: string) => string | null | undefined
   firstPartTime: FirstPartTimeTracker
   toolTiming: ToolTimingTracker
   itlTracker?: ItlTracker
@@ -79,14 +107,22 @@ export function createTimelineCollector(opts: {
     const config = opts.getConfig()
     if (!config.enabled) return
 
+    if (!sessionID) return
     const rootId = opts.getRootSessionId()
-    if (!rootId) return
 
+    let recordRootId: string
     let scope: "main" | "child"
-    if (sessionID === rootId) {
+    if (rootId && sessionID === rootId) {
+      recordRootId = rootId
       scope = "main"
-    } else if (opts.getChildIds().includes(sessionID)) {
+    } else if (rootId && opts.getChildIds().includes(sessionID)) {
+      recordRootId = rootId
       scope = "child"
+    } else if (opts.getParentId) {
+      const resolved = resolveBackgroundScope(sessionID, opts.getParentId)
+      if (!resolved) return
+      recordRootId = resolved.rootSessionId
+      scope = resolved.scope
     } else {
       return
     }
@@ -101,7 +137,7 @@ export function createTimelineCollector(opts: {
     const rec = assistantMessageToRecord(
       msg,
       sessionID,
-      rootId,
+      recordRootId,
       scope,
       Date.now(),
       ttft.get().get(msgID),

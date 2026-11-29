@@ -629,4 +629,19 @@ describe("createToolTimingTracker", () => {
     expect(durations[0].summary).toBeUndefined() // bash disabled
     expect(durations[1].summary).toBe("app.ts") // read enabled
   })
+
+  test("evicts oldest messages FIFO beyond 200 tracked messages", () => {
+    const t = createToolTimingTracker()
+    for (let i = 0; i <= 200; i++) {
+      t.handleToolPart(`msg_${i}`, {
+        type: "tool",
+        tool: "read",
+        callID: `call_${i}`,
+        state: { status: "completed", time: { start: 1000, end: 1050 } },
+      })
+    }
+    expect(t.getDurations("msg_0")).toBeUndefined()
+    expect(t.getDurations("msg_1")).toBeDefined()
+    expect(t.getDurations("msg_200")).toBeDefined()
+  })
 })

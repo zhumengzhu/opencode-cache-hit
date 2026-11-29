@@ -102,6 +102,8 @@ function toolSummary(tool: string, input?: Record<string, unknown>): string | un
   return undefined
 }
 
+const MAX_TRACKED_MESSAGES = 200
+
 export function createToolTimingTracker(opts?: {
   isSummaryEnabled?: (tool: string) => boolean
 }): ToolTimingTracker {
@@ -128,6 +130,11 @@ export function createToolTimingTracker(opts?: {
       }
       entries.push(entry)
       timing.set(messageID, entries)
+      while (timing.size > MAX_TRACKED_MESSAGES) {
+        const oldest = timing.keys().next().value
+        if (oldest === undefined) break
+        timing.delete(oldest)
+      }
     }
 
     if (entry.summary === undefined && state.input && isSummaryEnabled(part.tool)) {

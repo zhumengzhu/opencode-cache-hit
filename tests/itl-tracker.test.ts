@@ -54,4 +54,15 @@ describe("createItlTracker", () => {
     expect(q!.p50).toBe(100)
     expect(q!.p90).toBe(100)
   })
+
+  test("evicts oldest messages FIFO beyond 200 tracked messages", () => {
+    const tracker = createItlTracker()
+    for (let i = 0; i <= 200; i++) {
+      tracker.trackChunk(`m_${i}`, 1000)
+      tracker.trackChunk(`m_${i}`, 1050)
+    }
+    expect(tracker.getQuantiles("m_0")).toBeUndefined()
+    expect(tracker.getQuantiles("m_1")).toBeDefined()
+    expect(tracker.getQuantiles("m_200")).toBeDefined()
+  })
 })
