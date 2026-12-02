@@ -7,11 +7,16 @@
  *   bun scripts/plot-hit-rate.ts logs/timeline-2026-05-31.jsonl --by-root -o hit.svg
  */
 
-type Row = {
+import { pushDedupedRecord } from "./dedupe-records.ts"
+
+export type Row = {
   rootSessionId?: string
   scope?: string
+  messageKey?: string
+  recordedAt?: string
   created?: string
   completedAt?: string
+  isComplete?: boolean
   hitPercent?: number | null
   skippedForHit?: boolean
 }
@@ -41,19 +46,21 @@ function parseArgs(argv: string[]) {
   return { file: positional[0], root, byRoot, output }
 }
 
-async function loadRecords(path: string, root?: string): Promise<Row[]> {
+export async function loadRecords(path: string, root?: string): Promise<Row[]> {
   const text = await Bun.file(path).text()
-  const rows: Row[] = []
+  const deduped: Row[] = []
+  const indexByKey = new Map<string, number>()
   for (const line of text.split("\n")) {
     const s = line.trim()
     if (!s) continue
-    const rec = JSON.parse(s) as Row
-    if (root && rec.rootSessionId !== root) continue
-    if (rec.skippedForHit) continue
-    if (rec.hitPercent == null) continue
-    rows.push(rec)
+    pushDedupedRecord(deduped, indexByKey, JSON.parse(s) as Row)
   }
-  return rows
+  return deduped.filter((rec) => {
+    if (root && rec.rootSessionId !== root) return false
+    if (rec.skippedForHit) return false
+    if (rec.hitPercent == null) return false
+    return true
+  })
 }
 
 function timeOf(r: Row): number {
@@ -173,54 +180,57 @@ function svgChartByRoot(
 </svg>`
 }
 
-const { file, root, byRoot, output } = parseArgs(process.argv.slice(2))
-const allRows = await loadRecords(file, root)
+async function main(argv: string[]) {
+  const { file, root, byRoot, output } = parseArgs(argv)
+  const allRows = await loadRecords(file, root)
 
-if (allRows.length === 0) {
-  console.error("no plottable rows (check --root or hitPercent)")
-  process.exit(1)
-}
+  if (allRows.length === 0) {
+    console.error("no plottable rows (check --root or hitPercent)")
+    process.exit(1)
+  }
 
-const useByRoot = byRoot && !root
+  const useByRoot = byRoot && !root
 
-if (useByRoot) {
-  const groups = groupByRoot(allRows)
-  console.log(`${groups.size} root session(s), ${allRows.length} calls total`)
-  for (const [id, list] of groups) {
-    const hits = list.map((r) => r.hitPercent as number)
+  if (useByRoot) {
+    const groups = groupByRoot(allRows)
+    console.log(`${groups.size} root session(s), ${allRows.length} calls total`)
+    for (const [id, list] of groups) {
+      const hits = list.map((r) => r.hitPercent as number)
+      const avg = hits.reduce((a, b) => a + b, 0) / hits.length
+      console.log(`  ${shortId(id, 28)}: ${list.length} calls, avg hit ${avg.toFixed(1)}%`)
+    }
+    if (output) {
+      const series = [...groups.entries()].map(([id, list]) => ({
+        id,
+        points: list.map((r) => ({ t: timeOf(r), y: r.hitPercent as number })),
+      }))
+      await Bun.write(output, svgChartByRoot(series, `${file} · by rootSessionId`))
+      console.log("")
+      console.log(`wrote ${output} (${groups.size} series)`)
+    } else {
+      console.log("")
+      console.log("tip: add -o /tmp/hit.svg (time-aligned, one color per rootSessionId)")
+    }
+  } else {
+    const sorted = [...allRows].sort((a, b) => timeOf(a) - timeOf(b))
+    const hits = sorted.map((r) => r.hitPercent as number)
     const avg = hits.reduce((a, b) => a + b, 0) / hits.length
-    console.log(`  ${shortId(id, 28)}: ${list.length} calls, avg hit ${avg.toFixed(1)}%`)
-  }
-  if (output) {
-    const series = [...groups.entries()].map(([id, list]) => ({
-      id,
-      points: list.map((r) => ({ t: timeOf(r), y: r.hitPercent as number })),
-    }))
-    await Bun.write(output, svgChartByRoot(series, `${file} · by rootSessionId`))
+    const label = root ? ` (${shortId(root)})` : " (all roots merged)"
+    console.log(`${sorted.length} calls, avg hit ${avg.toFixed(1)}%${label}`)
     console.log("")
-    console.log(`wrote ${output} (${groups.size} series)`)
-  } else {
-    console.log("")
-    console.log("tip: add -o /tmp/hit.svg (time-aligned, one color per rootSessionId)")
-  }
-} else {
-  const sorted = [...allRows].sort((a, b) => timeOf(a) - timeOf(b))
-  const hits = sorted.map((r) => r.hitPercent as number)
-  const avg = hits.reduce((a, b) => a + b, 0) / hits.length
-  const label = root ? ` (${shortId(root)})` : " (all roots merged)"
-  console.log(`${sorted.length} calls, avg hit ${avg.toFixed(1)}%${label}`)
-  console.log("")
-  console.log(asciiChart(hits))
-  if (output) {
-    const title = root ? `${file} · ${shortId(root)}` : `${file} · merged`
-    await Bun.write(output, svgChartSingle(hits, title))
-    console.log("")
-    console.log(`wrote ${output}`)
-  } else {
-    console.log("")
-    console.log("tip: -o /tmp/hit.svg | --by-root for multi-session chart")
+    console.log(asciiChart(hits))
+    if (output) {
+      const title = root ? `${file} · ${shortId(root)}` : `${file} · merged`
+      await Bun.write(output, svgChartSingle(hits, title))
+      console.log("")
+      console.log(`wrote ${output}`)
+    } else {
+      console.log("")
+      console.log("tip: -o /tmp/hit.svg | --by-root for multi-session chart")
+    }
   }
 }
 
-// Keeps this file a module so tsc accepts its top-level await (Bun runs it either way).
-export {}
+if (import.meta.main) {
+  await main(process.argv.slice(2))
+}

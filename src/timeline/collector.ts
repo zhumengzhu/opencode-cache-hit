@@ -24,6 +24,8 @@ export type TimelineCollector = {
   memoryRecords: () => readonly LlmCallRecord[]
 }
 
+const MAX_COMPLETED_KEYS = 4096
+
 export function createTimelineCollector(opts: {
   getConfig: () => TimelineConfig
   getRootSessionId: () => string
@@ -48,6 +50,7 @@ export function createTimelineCollector(opts: {
 
   let activeDateKey = localDateKey()
   let memory: LlmCallRecord[] = []
+  const completedKeys = new Set<string>()
   let disposed = false
   let purgeDone = false
 
@@ -107,6 +110,7 @@ export function createTimelineCollector(opts: {
       q && q.count,
     )
     if (!rec) return
+    if (rec.isComplete && rec.messageKey && completedKeys.has(rec.messageKey)) return
     if (rec.cost === 0 && opts.getDynamicPricing) {
       const totalTokens = rec.input + rec.output + rec.reasoning + rec.cacheRead + rec.cacheWrite
       if (totalTokens > 0) {
@@ -136,6 +140,14 @@ export function createTimelineCollector(opts: {
     // Skip records with invalid timestamps (e.g. uninitialised epoch 1970)
     if (rec.created.startsWith("1970")) return
 
+    if (rec.isComplete && rec.messageKey) {
+      if (completedKeys.size >= MAX_COMPLETED_KEYS) {
+        const oldest = completedKeys.values().next().value
+        if (oldest !== undefined) completedKeys.delete(oldest)
+      }
+      completedKeys.add(rec.messageKey)
+    }
+
     const logsDir = resolveTimelineDir(config)
     const logPath = timelineDailyLogPath(logsDir, ensureDateKey())
     void defaultAppend(logPath, rec, config).catch(() => {})
@@ -153,6 +165,7 @@ export function createTimelineCollector(opts: {
     dispose: () => {
       disposed = true
       memory = []
+      completedKeys.clear()
     },
     memoryRecords: () => {
       const max = opts.getConfig().maxMemoryRows

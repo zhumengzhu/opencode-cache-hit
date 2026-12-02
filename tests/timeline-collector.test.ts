@@ -191,23 +191,23 @@ describe("createTimelineCollector (event-driven)", () => {
     expect(appended[0].rootSessionId).toBe("root1")
   })
 
-  test("does not deduplicate — event-driven contract", () => {
+  test("allows repeated incomplete flushes before completion when flushIncomplete is true", () => {
     const appended: LlmCallRecord[] = []
     const c = collector({
-      config: { ...DEFAULT_TIMELINE, enabled: true },
+      config: { ...DEFAULT_TIMELINE, enabled: true, flushIncomplete: true },
       getRootSessionId: () => "r",
       getChildIds: () => [],
       append: async (_p, rec) => {
         appended.push(rec)
       },
     })
-    const m = msg({ id: "m1" })
-    c.handleMessage("r", m)
-    c.handleMessage("r", m)
-    c.handleMessage("r", m)
-    // Event-driven: no dedup. Each call writes independently.
-    // In practice, message.updated fires once per message, so this is safe.
+    const incomplete = msg({ id: "m1", time: { created: 1700000000000 } })
+    c.handleMessage("r", incomplete)
+    c.handleMessage("r", incomplete)
+    c.handleMessage("r", msg({ id: "m1" }))
+    c.handleMessage("r", msg({ id: "m1" }))
     expect(appended).toHaveLength(3)
+    expect(appended.map((r) => r.isComplete)).toEqual([false, false, true])
   })
 
   test("resetForRootChange clears memory but not write behavior", () => {
@@ -495,5 +495,62 @@ describe("createTimelineCollector (event-driven)", () => {
     expect(appended).toHaveLength(2)
     expect(appended[0].cost).toBeCloseTo(0.232851525, 10)
     expect(appended[1].cost).toBeCloseTo(0.75, 10)
+  })
+  test("skips duplicate completed handleMessage calls for the same messageKey even across root switches", async () => {
+    const appended: LlmCallRecord[] = []
+    let activeRoot = "root1"
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true },
+      getRootSessionId: () => activeRoot,
+      getChildIds: () => [],
+      append: async (_p, rec) => {
+        appended.push(rec)
+      },
+    })
+    const completedMsg = msg({ id: "dup1", cost: 0.1 })
+    c.handleMessage("root1", completedMsg)
+    c.handleMessage("root1", completedMsg)
+    expect(c.memoryRecords()).toHaveLength(1)
+
+    c.resetForRootChange()
+    activeRoot = "root2"
+    c.resetForRootChange()
+    activeRoot = "root1"
+    c.handleMessage("root1", completedMsg)
+
+    await new Promise((r) => setTimeout(r, 50))
+    expect(appended).toHaveLength(1)
+    expect(c.memoryRecords()).toHaveLength(0)
+  })
+
+  test("evicts oldest completed messageKeys FIFO after 4,096 entries and clears on dispose", async () => {
+    const appended: LlmCallRecord[] = []
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true, maxMemoryRows: 10 },
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      append: async (_p, rec) => {
+        appended.push(rec)
+      },
+    })
+    for (let i = 0; i < 4096; i++) {
+      c.handleMessage("root1", msg({ id: `k_${i}` }))
+    }
+    c.handleMessage("root1", msg({ id: "k_0" }))
+    expect(appended).toHaveLength(4096)
+
+    c.handleMessage("root1", msg({ id: "k_4096" }))
+    expect(appended).toHaveLength(4097)
+
+    c.handleMessage("root1", msg({ id: "k_1" }))
+    expect(appended).toHaveLength(4097)
+
+    c.handleMessage("root1", msg({ id: "k_0" }))
+    expect(appended).toHaveLength(4098)
+
+    c.dispose()
+    c.handleMessage("root1", msg({ id: "k_after_dispose" }))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(appended).toHaveLength(4098)
   })
 })
