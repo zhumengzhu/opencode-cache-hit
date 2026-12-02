@@ -108,7 +108,7 @@ export function createTimelineCollector(opts: {
     )
     if (!rec) return
     if (rec.cost === 0 && opts.getDynamicPricing) {
-      const totalTokens = rec.input + rec.output + rec.cacheRead + rec.cacheWrite
+      const totalTokens = rec.input + rec.output + rec.reasoning + rec.cacheRead + rec.cacheWrite
       if (totalTokens > 0) {
         const resolved = resolveModelCost(
           opts.getProviders?.() ?? [],
@@ -121,7 +121,14 @@ export function createTimelineCollector(opts: {
           },
         )
         if (resolved?.explicit) {
-          rec.cost = billingCost(resolved.rates, rec.input, rec.output, rec.cacheRead, rec.cacheWrite)
+          rec.cost = billingCost(
+            resolved.rates,
+            rec.input,
+            rec.output,
+            rec.cacheRead,
+            rec.cacheWrite,
+            rec.reasoning,
+          )
         }
       }
     }

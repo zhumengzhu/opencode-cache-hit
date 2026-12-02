@@ -75,6 +75,7 @@ export function scaleRates(cost: ModelCost, factor: number): ModelCost {
 /**
  * Usage → cost (USD). `input` is cache-miss input tokens (excludes cache, matching
  * opencode semantics); cache hits are billed separately via cacheReadRate × `cacheRead`.
+ * `reasoning` is disjoint from `output` (matching OpenCode semantics) and billed at `rates.output`.
  */
 export function billingCost(
   rates: ModelCost,
@@ -82,10 +83,11 @@ export function billingCost(
   output: number,
   cacheRead: number,
   cacheWrite: number,
+  reasoning = 0,
 ): number {
   return (
     (input * rates.input +
-      output * rates.output +
+      (output + reasoning) * rates.output +
       cacheRead * rates.cache.read +
       cacheWrite * rates.cache.write) /
     1_000_000

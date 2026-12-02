@@ -87,9 +87,10 @@ export function computeSessionPricing(
     }
     const input = tokens.input ?? 0
     const output = tokens.output ?? 0
+    const reasoning = tokens.reasoning ?? 0
     const cacheRead = tokens.cache?.read ?? 0
     const cacheWrite = tokens.cache?.write ?? 0
-    if (input + output + cacheRead + cacheWrite === 0) {
+    if (input + output + reasoning + cacheRead + cacheWrite === 0) {
       if ((message.cost ?? 0) !== 0) result.unpriced += 1
       continue
     }
@@ -103,7 +104,7 @@ export function computeSessionPricing(
       continue
     }
     const rates = resolved.rates
-    result.cost += billingCost(rates, input, output, cacheRead, cacheWrite)
+    result.cost += billingCost(rates, input, output, cacheRead, cacheWrite, reasoning)
     result.readSavings += (cacheRead * (rates.input - rates.cache.read)) / 1_000_000
     result.writePremium += (cacheWrite * (rates.cache.write - rates.input)) / 1_000_000
     result.counted += 1
