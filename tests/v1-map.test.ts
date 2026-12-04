@@ -34,6 +34,11 @@ describe("V1 event mapping", () => {
       messageID: "msg_1",
       field: "reasoning",
     })
+    // The chunk payload is what the **Now** window counts; without it the key is absent
+    // and the tracker falls back to reading the parts store.
+    expect(
+      mapV1Event("delta", { properties: { messageID: "msg_1", field: "text", delta: "hello" } }),
+    ).toEqual({ type: "delta", messageID: "msg_1", field: "text", chars: 5 })
     expect(mapV1Event("delta", { properties: { messageID: "msg_1", field: "tool" } })).toBeUndefined()
     expect(mapV1Event("delta", { properties: { field: "text" } })).toBeUndefined()
     expect(mapV1Event("delta", { properties: { messageID: "", field: "text" } })).toBeUndefined()

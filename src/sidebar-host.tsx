@@ -11,6 +11,7 @@ import {
 } from "./first-part-time.ts"
 import { createToolTimingTracker } from "./tool-timing.ts"
 import { createItlTracker } from "./itl-tracker.ts"
+import { createInstantSpeedTracker } from "./instant-speed.ts"
 import type { AssistantMessage, SubAgentSummary, TuiApi } from "./types.ts"
 import { loadSessionMessages, type SessionMessageLoadStatus } from "./session-messages.ts"
 import {
@@ -27,9 +28,9 @@ import type { SessionListEntry } from "./session-list.ts"
 import { loadPluginConfig } from "./load-config.ts"
 import { computeAvgTokenTpotMs, computeAvgTokenSpeed } from "./token-speed.ts"
 import {
-  advanceStreamingNow,
-  initialStreamingTickState,
-  type StreamingPhase,
+  initialStreamingNow,
+  measureStreamingNow,
+  type StreamingNow,
 } from "./streaming-state.ts"
 
 /**
@@ -83,6 +84,8 @@ export function CacheHitSidebarHost(props: {
   onCleanup(() => toolTiming.dispose())
 
   const itlTracker = createItlTracker()
+  /** Trailing-window stream sampler behind the Speed → Now row. */
+  const instantSpeed = createInstantSpeedTracker()
 
   const timeline = createTimelineCollector({
     getConfig: () => timelineConfig(),
@@ -193,11 +196,27 @@ export function CacheHitSidebarHost(props: {
       .filter(Boolean) as SubAgentSummary[]
   })
 
-  const [streamingNow, setStreamingNow] = createSignal<{ phase: StreamingPhase; speed: number }>({
-    phase: "idle",
-    speed: 0,
-  })
-  let streamingTickState = initialStreamingTickState()
+  const [streamingNow, setStreamingNow] = createSignal<StreamingNow>(initialStreamingNow())
+
+  /** Accumulated streamed characters of a message (text + reasoning parts). */
+  const streamChars = (messageID: string): number => {
+    const parts = props.api.state.part(messageID)
+    if (!parts?.length) return 0
+    let chars = 0
+    for (const p of parts) {
+      if (STREAM_PART_TYPES.has(p.type)) chars += p.text?.length ?? 0
+    }
+    return chars
+  }
+
+  /**
+   * Fallback sample for messages whose deltas carried no payload: read the accumulated
+   * length back from the parts store. Ignored once real delta chunks were counted.
+   */
+  const sampleStream = (messageID: string): void => {
+    if (!messageID) return
+    instantSpeed.sample(messageID, streamChars(messageID))
+  }
 
   // firstPartTracker.get() returns the same Map instance (mutated in-place).
   // void refreshTick() forces SolidJS to re-evaluate dependents on each refresh
@@ -233,15 +252,9 @@ export function CacheHitSidebarHost(props: {
     const last = messages[messages.length - 1]
     if (last?.role === "assistant" && !last.time?.completed) {
       seedTtftFromParts(last)
+      sampleStream(last.id ?? last.messageID ?? "")
     }
-    const result = advanceStreamingNow(streamingTickState, {
-      messages,
-      part: props.api.state.part,
-      now: Date.now(),
-      firstPartTime: firstPartTracker.get(),
-    })
-    streamingTickState = result
-    setStreamingNow({ phase: result.phase, speed: result.speed })
+    setStreamingNow(measureStreamingNow({ messages, speed: instantSpeed, now: Date.now() }))
   }
 
   createEffect(() => {
@@ -260,8 +273,8 @@ export function CacheHitSidebarHost(props: {
     firstPartTracker.reset()
     toolTiming.reset()
     itlTracker.reset()
-    streamingTickState = initialStreamingTickState()
-    setStreamingNow({ phase: "idle", speed: 0 })
+    instantSpeed.reset()
+    setStreamingNow(initialStreamingNow())
     loadHistory(sid)
     if (sid) {
       childSync.loadChildren()
@@ -276,6 +289,15 @@ export function CacheHitSidebarHost(props: {
       childSync.onForeignSessionActivity(sid)
       if (msg.role === "assistant") {
         seedTtftFromParts(msg)
+        // A finished call knows its real token count: calibrate chars→tokens so the
+        // live **Now** window reports tokens/s instead of a raw chars/4 guess.
+        if (msg.time?.completed) {
+          const msgID = msg.id ?? msg.messageID
+          const tokens = (msg.tokens?.output ?? 0) + (msg.tokens?.reasoning ?? 0)
+          // The store may already be pruned; the counted chunks are the floor.
+          const chars = Math.max(streamChars(msgID ?? ""), instantSpeed.charsObserved(msgID ?? ""))
+          if (msgID && tokens > 0) instantSpeed.learn(chars, tokens)
+        }
       }
       if (sid) {
         if (sid === props.sessionId && msg.role === "assistant") {
@@ -295,6 +317,7 @@ export function CacheHitSidebarHost(props: {
   createEffect(() => {
     const unsub1 = props.api.event.on("part", (event) => {
       const part = event.part
+      if (STREAM_PART_TYPES.has(part.type)) sampleStream(part.messageID)
       if (STREAM_PART_TYPES.has(part.type) && typeof part.time?.start === "number") {
         const recorded = recordPart(part.messageID, part.type, part.time.start, "sdk")
         if (recorded) trackStreaming()
@@ -318,7 +341,17 @@ export function CacheHitSidebarHost(props: {
       // `Date.now()` is the event-handler arrival time, not the true network-first-byte time.
       // It may lag by tens to hundreds of ms under UI thread pressure; used only as a
       // fallback when SDK-side part.time.start is unavailable (part events).
-      const recorded = recordPart(event.messageID, event.field, Date.now(), "tui")
+      const at = Date.now()
+      // Count the chunk the event itself carries. Reading the parts store here instead
+      // would over-count: durable `text/reasoning.ended` parts rewrite it with the whole
+      // answer, and that rewrite lands while the message is still in flight — the window
+      // then reads the entire call as one second of output.
+      if (typeof event.chars === "number") {
+        instantSpeed.addChars(event.messageID, event.chars, at)
+      } else {
+        instantSpeed.sample(event.messageID, streamChars(event.messageID), at)
+      }
+      const recorded = recordPart(event.messageID, event.field, at, "tui")
       itlTracker.trackChunk(event.messageID)
       if (recorded) trackStreaming()
     })

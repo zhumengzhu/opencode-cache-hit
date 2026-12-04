@@ -2,7 +2,7 @@
 import { Show, createMemo, createSignal, onCleanup } from "solid-js"
 import { TokenDetailRows } from "./cache-hit-rows.tsx"
 import { CacheTTLView } from "./cache-ttl-view.tsx"
-import { formatStreamingNowDisplay, type StreamingPhase } from "./streaming-state.ts"
+import { formatStreamingNowDisplay, type StreamingNow } from "./streaming-state.ts"
 import type { CacheHitMetrics } from "./use-cache-hit-metrics.ts"
 import type { CacheTTLConfig } from "./plugin-config.ts"
 import type { AssistantMessage } from "./types.ts"
@@ -25,7 +25,7 @@ export function MainSessionView(props: {
   model: SectionFold
   lineages: SectionFold
   showSpeed: boolean
-  streamingNow: Accessor<{ phase: StreamingPhase; speed: number }>
+  streamingNow: Accessor<StreamingNow>
   formatCost: (n: number) => string
   formatRate: (perMillion: number) => string
   cacheTTL?: CacheTTLConfig
@@ -39,7 +39,13 @@ export function MainSessionView(props: {
   })
   const streamingNowRow = createMemo(() => {
     const now = props.streamingNow()
-    return formatStreamingNowDisplay(now.phase, now.speed, m.t().streamingIdle, m.useTps())
+    return formatStreamingNowDisplay(
+      now.phase,
+      now.speed,
+      m.t().streamingIdle,
+      m.useTps(),
+      now.exact,
+    )
   })
 
   /** Use the per-message recomputed cost when dynamic rules price every message, else OpenCode's msg.cost. */

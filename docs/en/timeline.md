@@ -341,7 +341,7 @@ The dashboard's Per-Call table shows a **Producer** column and filter, so record
 | `first-part-time.ts` | TTFT tracker (sidebar + JSONL input) |
 | `itl-tracker.ts` | ITL chunk-interval tracker (sidebar events → JSONL quantiles) |
 | `token-speed.ts` | Pure speed/TPOT calculations (`computeTokenSpeed`, `computeAvgTokenSpeed`, `computeTokenTpotMs`, `computeAvgTokenTpotMs`) |
-| `streaming-state.ts` | Streaming phase state machine (`advanceStreamingNow`) |
+| `streaming-state.ts` | Streaming phase + **Now** window (`measureStreamingNow`) |
 | `stats.ts` | shared per-message hit % |
 | `sidebar-host.tsx` | `createFirstPartTimeTracker`, `createTimelineCollector` |
 | `plugin.tsx` | reads config |
