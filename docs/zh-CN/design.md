@@ -105,7 +105,7 @@ sequenceDiagram
 | `format-cost.ts` / `format-tokens.ts` / `format-cache-ui.ts` | 展示格式化（**不含** `computeHitBarWidth`，其在 `tui-panel/layout.ts`） |
 | `format-model.ts` | 子 agent 行 label（`formatSubAgentLabel`）与厂商品牌色（`modelRowColor`） |
 | `message-timing.ts` | SDK 时间字段辅助 |
-| `token-speed.ts` / `streaming-state.ts` | 速度计算与流式 phase 状态机 |
+| `token-speed.ts` / `instant-speed.ts` / `streaming-state.ts` | 速度计算、滑动窗口采样器、流式 phase |
 | `timeline/` | 按次 JSONL（`records` / `writer` / `collector`） |
 | `plugin-config.ts` / `load-config.ts` | 配置归一化与默认值 |
 
@@ -134,7 +134,7 @@ sequenceDiagram
 |----------|----------------------|-------------------------|------|
 | `part` | `message.part.updated`（`properties.part`） | `session.text.started`、`session.reasoning.started`、`session.tool.input.started`、`session.tool.success` / `failed` | V2 把一次 tool 调用拆成多个事件（callID/name/start/end）；只有 V1 会报 `state.status = "pending"`（纯 tool-call 的 TTFT 依赖它） |
 | `message` | `message.updated`（`properties.info`） | `session.step.started` + `session.step.ended` / `session.step.failed` | 一个 step 就是一条 assistant 消息；compaction 的 `summary` 标记由 store 行补上。失败的 step 没有 `finish`，按 V2 的投影记为 `"error"` |
-| `delta` | `message.part.delta`（`{ messageID, field }`） | `session.text.delta`、`session.reasoning.delta` | 首个 chunk 提供 TUI 侧 TTFT 兜底与 ITL 间隔；V1 的 `field: "tool"` delta 有意丢弃（tool part 自带时间戳） |
+| `delta` | `message.part.delta`（`{ messageID, field, delta }`） | `session.text.delta`、`session.reasoning.delta` | 把 chunk 长度映射为 `chars` 供 **实时** 窗口计量；首个 chunk 提供 TUI 侧 TTFT 兜底与 ITL 间隔；V1 的 `field: "tool"` delta 有意丢弃（tool part 自带时间戳） |
 | `tick` | 无 `info` 的 `message.updated` | `session.usage.updated` | 只做刷新（重读 `session.get()`），不带消息 |
 
 - V2 没有消息级的流事件；`session.text.ended` / `session.reasoning.ended` 用权威全文覆盖 adapter parts 缓存里累积的 delta。

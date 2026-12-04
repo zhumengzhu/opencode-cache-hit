@@ -3,17 +3,20 @@ import {
   computeTokenSpeed,
   computeAvgTokenSpeed,
   formatTokenSpeed,
-  estimateStreamingSpeed,
+  formatInstantSpeed,
+  formatInstantTpot,
   computeTokenTpotMs,
   computeAvgTokenTpotMs,
   formatTokenTpot,
 } from "../src/token-speed.ts"
 import {
-  advanceStreamingNow,
+  measureStreamingNow,
   formatStreamingNowDisplay,
-  initialStreamingTickState,
-  STREAMING_HOLD_MS,
 } from "../src/streaming-state.ts"
+import {
+  createInstantSpeedTracker,
+  DEFAULT_CHARS_PER_TOKEN,
+} from "../src/instant-speed.ts"
 
 describe("computeTokenSpeed", () => {
   test("returns 0 for duration < 500ms", () => {
@@ -233,8 +236,9 @@ describe("formatTokenSpeed", () => {
     expect(formatTokenSpeed(0.5)).toBe("<1 tok/s")
   })
 
-  test("formats speed >= 1 rounded", () => {
-    expect(formatTokenSpeed(42.7)).toBe("43 tok/s")
+  test("formats speed >= 1 rounded down", () => {
+    expect(formatTokenSpeed(42.7)).toBe("42 tok/s")
+    expect(formatTokenSpeed(1.9)).toBe("1 tok/s")
   })
 
   test("formats zero as '<1 tok/s'", () => {
@@ -242,159 +246,104 @@ describe("formatTokenSpeed", () => {
   })
 })
 
-describe("estimateStreamingSpeed", () => {
-  test("returns 0 for empty text", () => {
-    expect(estimateStreamingSpeed("", 0, 1000)).toBe(0)
+describe("formatInstantSpeed", () => {
+  test("a silent window is an exact zero, not '<1'", () => {
+    expect(formatInstantSpeed(0)).toBe("0 tok/s")
   })
 
-  test("returns 0 for elapsed < 500ms", () => {
-    expect(estimateStreamingSpeed("hello", 0, 400)).toBe(0)
-  })
-
-  test("estimates speed based on char count", () => {
-    const result = estimateStreamingSpeed("abcdefgh", 0, 1000)
-    expect(result).toBe(2)
-  })
-
-  test("uses Math.max(1, ...) for estimation", () => {
-    const result = estimateStreamingSpeed("ab", 0, 1000)
-    expect(result).toBe(1)
-  })
-
-  test("excludes TTFT when firstPartTime is after created", () => {
-    const withTtft = estimateStreamingSpeed("abcdefgh", 0, 4000)
-    const withoutTtft = estimateStreamingSpeed("abcdefgh", 0, 4000, 3000)
-    expect(withoutTtft).toBeGreaterThan(withTtft)
-    expect(withoutTtft).toBe(2)
-    expect(withTtft).toBe(0.5)
-  })
-
-  test("ignores firstPartTime at or before created", () => {
-    expect(estimateStreamingSpeed("abcdefgh", 1000, 2000, 1000)).toBe(2)
-    expect(estimateStreamingSpeed("abcdefgh", 1000, 2000, 500)).toBe(2)
+  test("whole tokens, always rounded down", () => {
+    expect(formatInstantSpeed(0.3)).toBe("<1 tok/s")
+    expect(formatInstantSpeed(1.9)).toBe("1 tok/s")
+    expect(formatInstantSpeed(4.99)).toBe("4 tok/s")
+    expect(formatInstantSpeed(42.7)).toBe("42 tok/s")
   })
 })
 
-describe("advanceStreamingNow", () => {
-  const part = (id: string) => {
-    if (id !== "m1") return undefined
-    return [{ type: "text", text: "abcdefgh" }]
+describe("formatInstantTpot", () => {
+  test("a silent window has no inter-token time to show", () => {
+    expect(formatInstantTpot(0)).toBe("—")
+  })
+
+  test("converts the window speed to ms/tok", () => {
+    expect(formatInstantTpot(50)).toBe("20 ms/tok")
+  })
+})
+
+describe("measureStreamingNow", () => {
+  const inFlight = { role: "assistant", id: "m1", time: { created: 0 } }
+  const completed = { role: "assistant", id: "m1", time: { created: 0, completed: 1000 } }
+
+  /** 40 chars every 100 ms from t=0 to t=3000. */
+  const steadyTracker = () => {
+    const speed = createInstantSpeedTracker()
+    for (let i = 0; i <= 30; i++) speed.sample("m1", (i + 1) * 40, i * 100)
+    return speed
   }
 
   test("idle when no in-flight assistant message", () => {
-    const r = advanceStreamingNow(initialStreamingTickState(), {
-      messages: [{ role: "assistant", time: { created: 0, completed: 1000 } }],
-      now: 5000,
+    expect(
+      measureStreamingNow({ messages: [completed], speed: createInstantSpeedTracker(), now: 5000 }),
+    ).toEqual({ phase: "idle", speed: 0, exact: false })
+  })
+
+  test("warmup while the first token has not arrived", () => {
+    const r = measureStreamingNow({
+      messages: [inFlight],
+      speed: createInstantSpeedTracker(),
+      now: 10_000,
     })
-    expect(r.phase).toBe("idle")
+    expect(r.phase).toBe("warmup")
     expect(r.speed).toBe(0)
   })
 
-  test("warmup during in-flight before measurable speed", () => {
-    const r = advanceStreamingNow(initialStreamingTickState(), {
-      messages: [{ role: "assistant", id: "m1", time: { created: 9900 } }],
-      part,
-      now: 10000,
-    })
-    expect(r.phase).toBe("warmup")
-    expect(r.wasInFlight).toBe(true)
-  })
-
-  test("active with positive speed while streaming", () => {
-    const r = advanceStreamingNow(initialStreamingTickState(), {
-      messages: [{ role: "assistant", id: "m1", time: { created: 0 } }],
-      part,
-      now: 1000,
-    })
+  test("active measures the trailing second, not the whole call", () => {
+    const r = measureStreamingNow({ messages: [inFlight], speed: steadyTracker(), now: 3000 })
     expect(r.phase).toBe("active")
-    expect(r.speed).toBe(2)
-    expect(r.lastActiveSpeed).toBe(2)
+    expect(r.speed).toBeCloseTo(400 / DEFAULT_CHARS_PER_TOKEN, 1)
   })
 
-  test("uses firstPartTime map to exclude TTFT", () => {
-    const ttftMs = 3000
-    const firstPartTime = new Map([["m1", ttftMs]])
-    const r = advanceStreamingNow(initialStreamingTickState(), {
-      messages: [{ role: "assistant", id: "m1", time: { created: 0 } }],
-      part,
-      now: 4000,
-      firstPartTime,
-    })
+  test("drops to 0 while the call is still in flight", () => {
+    const r = measureStreamingNow({ messages: [inFlight], speed: steadyTracker(), now: 4100 })
     expect(r.phase).toBe("active")
-    expect(r.speed).toBe(2)
+    expect(r.speed).toBe(0)
   })
 
-  test("holds last speed briefly after stream ends", () => {
-    const active = advanceStreamingNow(initialStreamingTickState(), {
-      messages: [{ role: "assistant", id: "m1", time: { created: 0 } }],
-      part,
-      now: 1000,
-    })
-    const hold = advanceStreamingNow(active, {
-      messages: [{ role: "assistant", id: "m1", time: { created: 0, completed: 1000 } }],
-      now: 1500,
-    })
-    expect(hold.phase).toBe("hold")
-    expect(hold.speed).toBe(2)
-    expect(hold.holdUntil).toBe(1500 + STREAMING_HOLD_MS)
-  })
-
-  test("returns idle after hold window expires", () => {
-    const active = advanceStreamingNow(initialStreamingTickState(), {
-      messages: [{ role: "assistant", id: "m1", time: { created: 0 } }],
-      part,
-      now: 1000,
-    })
-    const hold = advanceStreamingNow(active, {
-      messages: [{ role: "assistant", id: "m1", time: { created: 0, completed: 1000 } }],
-      now: 1500,
-    })
-    const idle = advanceStreamingNow(hold, {
-      messages: [{ role: "assistant", id: "m1", time: { created: 0, completed: 1000 } }],
-      now: 1500 + STREAMING_HOLD_MS + 1,
-    })
-    expect(idle.phase).toBe("idle")
+  test("exact follows chars/token calibration", () => {
+    const speed = steadyTracker()
+    expect(measureStreamingNow({ messages: [inFlight], speed, now: 3000 }).exact).toBe(false)
+    speed.learn(3000, 3000)
+    const r = measureStreamingNow({ messages: [inFlight], speed, now: 3000 })
+    expect(r.exact).toBe(true)
+    expect(r.speed).toBeCloseTo(400 / speed.charsPerToken(), 1)
   })
 })
 
 describe("formatStreamingNowDisplay", () => {
   test("idle shows stable dot label", () => {
     expect(formatStreamingNowDisplay("idle", 0, "·")).toEqual({ value: "·", tone: "idle" })
+    expect(formatStreamingNowDisplay("idle", 0, "·", true)).toEqual({ value: "·", tone: "idle" })
   })
 
   test("warmup shows em-dash with live tone", () => {
     expect(formatStreamingNowDisplay("warmup", 0, "·")).toEqual({ value: "—", tone: "live" })
-  })
-
-  test("active converts speed to ms/tok with ~ estimate prefix", () => {
-    expect(formatStreamingNowDisplay("active", 20, "·")).toEqual({ value: "~50 ms/tok", tone: "live" })
-  })
-
-  test("hold converts speed to ms/tok with fading tone and ~ estimate prefix", () => {
-    expect(formatStreamingNowDisplay("hold", 25, "·")).toEqual({ value: "~40 ms/tok", tone: "fading" })
-  })
-
-  test("active with zero speed shows em-dash", () => {
-    expect(formatStreamingNowDisplay("active", 0, "·")).toEqual({ value: "—", tone: "live" })
-  })
-
-  test("active with useTps shows tok/s with ~ estimate prefix", () => {
-    expect(formatStreamingNowDisplay("active", 20, "·", true)).toEqual({ value: "~20 tok/s", tone: "live" })
-  })
-
-  test("hold with useTps shows tok/s with fading tone", () => {
-    expect(formatStreamingNowDisplay("hold", 10, "·", true)).toEqual({ value: "~10 tok/s", tone: "fading" })
-  })
-
-  test("warmup with useTps shows em-dash with live tone", () => {
     expect(formatStreamingNowDisplay("warmup", 0, "·", true)).toEqual({ value: "—", tone: "live" })
   })
 
-  test("idle with useTps still shows idle label", () => {
-    expect(formatStreamingNowDisplay("idle", 0, "·", true)).toEqual({ value: "·", tone: "idle" })
+  test("a silent second is an exact 0, so no ~ estimate prefix", () => {
+    expect(formatStreamingNowDisplay("active", 0, "·", true)).toEqual({ value: "0 tok/s", tone: "live" })
+    expect(formatStreamingNowDisplay("active", 0, "·", true, true)).toEqual({ value: "0 tok/s", tone: "live" })
+    expect(formatStreamingNowDisplay("active", 0, "·")).toEqual({ value: "—", tone: "live" })
   })
 
-  test("active with useTps and speed < 1 omits ~ prefix", () => {
+  test("uncalibrated values keep the ~ estimate prefix", () => {
+    expect(formatStreamingNowDisplay("active", 20, "·")).toEqual({ value: "~50 ms/tok", tone: "live" })
+    expect(formatStreamingNowDisplay("active", 20.9, "·", true)).toEqual({ value: "~20 tok/s", tone: "live" })
     expect(formatStreamingNowDisplay("active", 0.3, "·", true)).toEqual({ value: "<1 tok/s", tone: "live" })
+  })
+
+  test("calibrated values drop the ~ prefix", () => {
+    expect(formatStreamingNowDisplay("active", 20, "·", true, true)).toEqual({ value: "20 tok/s", tone: "live" })
+    expect(formatStreamingNowDisplay("active", 4.99, "·", true, true)).toEqual({ value: "4 tok/s", tone: "live" })
+    expect(formatStreamingNowDisplay("active", 20, "·", false, true)).toEqual({ value: "50 ms/tok", tone: "live" })
   })
 })

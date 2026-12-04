@@ -364,7 +364,7 @@ bun scripts/timeline-dashboard.ts --open
 | `first-part-time.ts` | TTFT tracker（侧边栏 + JSONL 共用） |
 | `itl-tracker.ts` | ITL chunk 间隔 tracker（侧边栏事件 → JSONL 分位数） |
 | `token-speed.ts` | 纯速度/TPOT 计算（`computeTokenSpeed`、`computeAvgTokenSpeed`、`computeTokenTpotMs`、`computeAvgTokenTpotMs`） |
-| `streaming-state.ts` | 流式 phase 状态机（`advanceStreamingNow`） |
+| `streaming-state.ts` | 流式 phase 与 **实时** 窗口（`measureStreamingNow`） |
 | `stats.ts` | 抽出共享 `perMessageHitPercent(msg)`，供 `computePerCallHitTrend` 与 `assistantMessageToRecord` 共用 |
 | `sidebar-host.tsx` | `createFirstPartTimeTracker`（始终）；`createTimelineCollector`（enabled 时落盘） |
 | `plugin.tsx` | 无改动或仅读 config |
