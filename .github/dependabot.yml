@@ -4,7 +4,24 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
+
   - package-ecosystem: bun
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      types:
+        patterns:
+          - "@types/*"
+    ignore:
+      # Runtime-facing deps must track the OpenTUI / Solid version that OpenCode
+      # bundles (see AGENTS.md, "OpenTUI version alignment is load-bearing").
+      # Upgraded by hand in lockstep with the host, never by Dependabot.
+      - dependency-name: "solid-js"
+      - dependency-name: "@opentui/*"
+      - dependency-name: "@opencode-ai/*"
