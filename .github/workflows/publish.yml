@@ -17,6 +17,17 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
+      # A tag whose name differs from package.json would publish one version while
+      # the GitHub Release shows another — fail loudly before anything is published.
+      - name: Verify tag matches package.json
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(bun -p 'require("./package.json").version')"
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::tag v$tag does not match package.json version $pkg"
+            exit 1
+          fi
+
       - run: bun install --frozen-lockfile
       - run: bun run check
 

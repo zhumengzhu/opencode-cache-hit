@@ -59,6 +59,7 @@ After moving or renaming exports: run full `bun test`; `tests/module-load.test.t
 - `exports["./tui"]` → `./dist/tui.js`, emitted by `bun run build` ([scripts/build-tui.ts](scripts/build-tui.ts)); `prepack` rebuilds it. `dist/` is gitignored but published — never commit it, and rebuild before testing the local file plugin.
 - Keep `packages: "external"` in the build: opencode supplies one reactive runtime. Inlining `solid-js` / `@opentui/solid` breaks folding silently ([docs/adr/0001](docs/adr/0001-prebundled-tui-entry.md)).
 - Run `bun test` before `npm publish`; see [CONTRIBUTING.md](CONTRIBUTING.md).
+- Releases are tag-driven: push the tag **by name** (`git push origin main vX.Y.Z`) — never `--follow-tags` alone, which skips lightweight tags and silently never triggers the publish workflow. Create it annotated (`git tag -a vX.Y.Z -m …`) for convention, not for CI (see CONTRIBUTING § Release).
 
 ## OpenCode integration
 

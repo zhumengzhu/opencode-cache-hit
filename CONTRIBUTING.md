@@ -82,11 +82,18 @@ Keep `packages: "external"` in the build config: opencode resolves `solid-js` / 
 
 **Release** — tag-driven CI publish, no local `npm publish` needed:
 
+1. Bump `version` in `package.json` and the pinned `@X.Y.Z` examples in `README.md` / `README.zh-CN.md`, run `bun run check`, commit the bump.
+2. Create the tag and push it **by name**:
+
 ```bash
-git tag vX.Y.Z && git push origin vX.Y.Z
+git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin main vX.Y.Z
 ```
 
-Pushing a `v*` tag triggers [.github/workflows/publish.yml](.github/workflows/publish.yml): it runs `bun run check` (tests + type-check), then `npm publish --provenance --access public` (requires the `NPM_TOKEN` repo secret; provenance uses the workflow's OIDC `id-token: write` permission). Check the result with `gh run list --workflow=publish.yml`.
+Push the tag **by name** — never rely on `--follow-tags`: it only collects annotated tags, so a lightweight tag silently stays local and the publish workflow never triggers (the 1.1.0 release nearly shipped this way). An explicit refspec works with either tag type and fails loudly on a typo or a missing tag. `-a` is for convention (tagger metadata, `git describe`), not for CI; lightweight tags are fine for local markers like `git bisect`.
+
+Pushing a `v*` tag triggers [.github/workflows/publish.yml](.github/workflows/publish.yml): it first asserts the tag name equals `package.json` `version` (a mismatch fails before anything ships), then runs `bun run check` (tests + type-check), then `npm publish --provenance --access public` (requires the `NPM_TOKEN` repo secret; provenance uses the workflow's OIDC `id-token: write` permission). Check the result with `gh run list --workflow=publish.yml`.
+
+`v*` tags are immutable via a repository ruleset (deleting or re-pointing one requires temporarily disabling the ruleset in Settings → Rules).
 
 [opencode-visual-cache](https://www.npmjs.com/package/opencode-visual-cache) pre-bundles its `./tui` entry the same way (esbuild + `esbuild-plugin-solid`); `@mtayfur/opencode-cache-view` uses `@opentui/solid/bun-plugin`, like this repo.
 
