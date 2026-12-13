@@ -111,7 +111,7 @@ sequenceDiagram
 | `src/first-part-time.ts` | Per-message first-part timestamps |
 | `src/sidebar-host.tsx` | Subscribes to part / message events |
 | `src/use-cache-hit-metrics.ts` | `lastTtft`, **Last** / **Avg** / sparkline speed (gen time when tracked) |
-| `src/streaming-state.ts` | Streaming **Now** speed denominator (via `advanceStreamingNow`) |
+| `src/streaming-state.ts` | Streaming **Now** phases (`measureStreamingNow`); warmup = before the first stream sample |
 | `src/timeline/collector.ts` | Writes `ttftMs` / `ttftSource` when timeline is enabled |
 
 ## Sidebar display

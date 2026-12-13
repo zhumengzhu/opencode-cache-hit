@@ -105,7 +105,7 @@ sequenceDiagram
 | `format-cost.ts` / `format-tokens.ts` / `format-cache-ui.ts` | Display formatting (`computeHitBarWidth` lives in `tui-panel/layout.ts`) |
 | `format-model.ts` | Sub-agent row label (`formatSubAgentLabel`) and vendor brand colors (`modelRowColor`) |
 | `message-timing.ts` | SDK time fields |
-| `token-speed.ts` / `streaming-state.ts` | Speed calculations & streaming phase state machine |
+| `token-speed.ts` / `instant-speed.ts` / `streaming-state.ts` | Speed calculations, trailing-window sampler, streaming phase |
 | `timeline/` | Per-call JSONL (`records` / `writer` / `collector`) |
 | `plugin-config.ts` / `load-config.ts` | Config normalization |
 
@@ -134,7 +134,7 @@ The internal contract (`TuiEvent` in `src/types.ts`) is version-neutral; each en
 |----------|------------------------|--------------------------|-------|
 | `part` | `message.part.updated` (`properties.part`) | `session.text.started`, `session.reasoning.started`, `session.tool.input.started`, `session.tool.success` / `failed` | V2 splits a tool call across events (callID/name/start/end); only V1 reports `state.status = "pending"`, used for pure-tool-call TTFT |
 | `message` | `message.updated` (`properties.info`) | `session.step.started` + `session.step.ended` / `session.step.failed` | One step is one assistant message; the store row contributes the compaction `summary` flag. A failed step has no `finish`, so it maps to `"error"` as V2 projects it |
-| `delta` | `message.part.delta` (`{ messageID, field }`) | `session.text.delta`, `session.reasoning.delta` | First chunk provides the TUI-side TTFT fallback and ITL intervals; V1's `field: "tool"` deltas are dropped on purpose (tool parts carry their own timestamps) |
+| `delta` | `message.part.delta` (`{ messageID, field, delta }`) | `session.text.delta`, `session.reasoning.delta` | Maps the chunk payload to `chars` for the **Now** window; the first chunk provides the TUI-side TTFT fallback and ITL intervals; V1's `field: "tool"` deltas are dropped on purpose (tool parts carry their own timestamps) |
 | `tick` | `message.updated` without `info` | `session.usage.updated` | Refresh only (re-read `session.get()`); carries no message |
 
 - V2 has no message-level stream event; `session.text.ended` / `session.reasoning.ended` overwrite the accumulated deltas in the adapter's parts cache (the authoritative full value).

@@ -223,8 +223,9 @@ export function createV2Api(ctx: V2Context): V2Api {
 
   const emitDelta = (field: "text" | "reasoning") => (event: V2Event) => {
     const messageID = messageIDOf(event)
-    appendStreamText(messageID, field, deltaOf(event))
-    if (messageID) emit({ type: "delta", messageID, field })
+    const delta = deltaOf(event)
+    appendStreamText(messageID, field, delta)
+    if (messageID) emit({ type: "delta", messageID, field, chars: delta.length })
   }
 
   /** Deltas are live-only; the durable `ended` events replay the full value. */

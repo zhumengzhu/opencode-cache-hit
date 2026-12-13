@@ -3,7 +3,7 @@ import { createMemo, createSignal, Show, type Accessor } from "solid-js"
 import type { DisplayConfig, CacheTTLConfig, DynamicPricingConfig } from "./plugin-config.ts"
 import type { AssistantMessage, ProviderInfo, SessionSnapshot, SubAgentSummary } from "./types.ts"
 import type { SessionMessageLoadStatus } from "./session-messages.ts"
-import type { StreamingPhase } from "./streaming-state.ts"
+import type { StreamingNow } from "./streaming-state.ts"
 import { PLUGIN_VERSION } from "./version.ts"
 import { AgentsView } from "./agents-view.tsx"
 import { MainSessionView } from "./main-session-view.tsx"
@@ -36,7 +36,7 @@ export function CacheHitSidebar(props: {
   providers: Accessor<ReadonlyArray<ProviderInfo>>
   formatCost: (amount: number) => string
   formatRate: (perMillion: number) => string
-  streamingNow: Accessor<{ phase: StreamingPhase; speed: number }>
+  streamingNow: Accessor<StreamingNow>
   firstPartTime: Accessor<ReadonlyMap<string, number>>
 }) {
   const [panelOpen, setPanelOpen] = createSignal(true)

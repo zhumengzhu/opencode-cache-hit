@@ -111,7 +111,7 @@ sequenceDiagram
 | `src/first-part-time.ts` | 按消息记录首 part 时间 |
 | `src/sidebar-host.tsx` | 订阅 part / message 事件 |
 | `src/use-cache-hit-metrics.ts` | `lastTtft`、**最近** / **平均** / sparkline 速度（已跟踪时用生成阶段耗时） |
-| `src/streaming-state.ts` | 流式 **实时** 速度分母（通过 `advanceStreamingNow`） |
+| `src/streaming-state.ts` | 流式 **实时** phase（`measureStreamingNow`）；warmup = 尚无流式采样 |
 | `src/timeline/collector.ts` | timeline 开启时写入 `ttftMs` / `ttftSource` |
 
 ## 侧边栏展示

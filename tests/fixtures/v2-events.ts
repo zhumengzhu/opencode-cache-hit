@@ -137,8 +137,8 @@ export const V2_EVENT_CASES: V2EventCase[] = [
     ],
     emits: [
       { type: "part", part: { type: "text", messageID: MESSAGE, time: { start: 1000 } } },
-      { type: "delta", messageID: MESSAGE, field: "text" },
-      { type: "delta", messageID: MESSAGE, field: "text" },
+      { type: "delta", messageID: MESSAGE, field: "text", chars: 3 },
+      { type: "delta", messageID: MESSAGE, field: "text", chars: 2 },
     ],
     // Deltas accumulate; the durable `ended` value wins and keeps the start time.
     parts: { messageID: MESSAGE, expect: [{ type: "text", time: { start: 1000 }, text: "hello world" }] },
@@ -151,7 +151,7 @@ export const V2_EVENT_CASES: V2EventCase[] = [
     ],
     emits: [
       { type: "part", part: { type: "reasoning", messageID: MESSAGE, time: { start: 1000 } } },
-      { type: "delta", messageID: MESSAGE, field: "reasoning" },
+      { type: "delta", messageID: MESSAGE, field: "reasoning", chars: 3 },
     ],
     parts: { messageID: MESSAGE, expect: [{ type: "reasoning", time: { start: 1000 }, text: "why not" }] },
   },

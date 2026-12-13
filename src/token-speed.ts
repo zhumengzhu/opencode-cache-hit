@@ -67,7 +67,7 @@ export function computeAvgTokenTpotMs(
 
 export function formatTokenSpeed(tps: number): string {
   if (tps < 1) return "<1 tok/s"
-  return `${Math.round(tps)} tok/s`
+  return `${Math.floor(tps)} tok/s`
 }
 
 export function formatTokenTpot(ms: number | undefined): string {
@@ -77,17 +77,18 @@ export function formatTokenTpot(ms: number | undefined): string {
   return `${Math.round(ms)} ms/tok`
 }
 
-export function estimateStreamingSpeed(
-  text: string,
-  created: number,
-  now: number,
-  firstPartTime?: number,
-): number {
-  if (!text) return 0
-  const start =
-    firstPartTime !== undefined && firstPartTime > created ? firstPartTime : created
-  const elapsed = (now - start) / 1000
-  if (elapsed < 0.5) return 0
-  const estimated = Math.max(1, Math.round(text.length / 4))
-  return estimated / elapsed
+/**
+ * Format the trailing-window speed for the **Now** row. Whole tokens only, always
+ * rounded **down**: a second that produced 42.7 tok/s reads 42, never 43.
+ */
+export function formatInstantSpeed(tps: number): string {
+  if (!(tps > 0)) return "0 tok/s"
+  if (tps < 1) return "<1 tok/s"
+  return `${Math.floor(tps)} tok/s`
+}
+
+/** Same window speed as ms/token; a silent second has no inter-token time to show. */
+export function formatInstantTpot(tps: number): string {
+  if (!(tps > 0)) return "—"
+  return formatTokenTpot(1000 / tps)
 }

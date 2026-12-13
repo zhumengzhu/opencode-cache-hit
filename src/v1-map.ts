@@ -156,7 +156,11 @@ function mapDelta(properties: Record<string, unknown>): TuiEvent | undefined {
   // no tool delta (V2 never produces one), so they are intentionally dropped;
   // V1 TTFT then relies on the tool part's own timestamps.
   if (field !== "text" && field !== "reasoning") return undefined
-  return { type: "delta", messageID, field }
+  const chars = typeof properties.delta === "string" ? properties.delta.length : undefined
+  // Older hosts do not send the payload; the **Now** window then falls back to the store.
+  return chars === undefined
+    ? { type: "delta", messageID, field }
+    : { type: "delta", messageID, field, chars }
 }
 
 function propertiesOf(event: unknown): Record<string, unknown> | undefined {

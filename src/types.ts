@@ -125,7 +125,12 @@ export type TuiPart = StreamPart & { messageID: string }
 export type TuiEvent =
   | { type: "part"; part: TuiPart }
   | { type: "message"; info: AssistantMessage }
-  | { type: "delta"; messageID: string; field: "text" | "reasoning" }
+  /**
+   * `chars` is the length of the chunk that just arrived. It is what the **Now**
+   * window measures: the parts store can be rewritten by durable `ended` values, and a
+   * rewrite would read as a burst of tokens that never streamed.
+   */
+  | { type: "delta"; messageID: string; field: "text" | "reasoning"; chars?: number }
   | { type: "tick" }
 
 /** Session aggregate from `api.state.session.get()` — DB-level totals, not capped by message limit. */

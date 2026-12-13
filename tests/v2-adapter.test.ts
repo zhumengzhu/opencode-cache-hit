@@ -10,7 +10,8 @@ import {
   toThemeRecord,
 } from "../src/v2/map.ts"
 import { createV2Api } from "../src/v2/adapter.ts"
-import { advanceStreamingNow, initialStreamingTickState } from "../src/streaming-state.ts"
+import { measureStreamingNow } from "../src/streaming-state.ts"
+import { createInstantSpeedTracker, DEFAULT_CHARS_PER_TOKEN } from "../src/instant-speed.ts"
 import { createFirstPartTimeTracker } from "../src/first-part-time.ts"
 import { createToolTimingTracker } from "../src/tool-timing.ts"
 import type { AssistantMessage, TuiEvent, TuiPart } from "../src/types.ts"
@@ -582,7 +583,7 @@ describe("V2 adapter", () => {
     api.event.on("delta", (event) => deltas.push(event))
     fake.emit({ type: "session.reasoning.started", created: 1241, data: { sessionID: "ses_1", assistantMessageID: "msg_1" } })
     fake.emit({ type: "session.reasoning.delta", created: 1242, data: { sessionID: "ses_1", assistantMessageID: "msg_1", delta: "why" } })
-    expect(deltas[0]).toEqual({ type: "delta", messageID: "msg_1", field: "reasoning" })
+    expect(deltas[0]).toEqual({ type: "delta", messageID: "msg_1", field: "reasoning", chars: 3 })
     expect(api.state.part("msg_1")).toEqual([
       { type: "text", time: { start: 1234 }, text: "hello world" },
       { type: "reasoning", time: { start: 1241 }, text: "why" },
@@ -590,23 +591,37 @@ describe("V2 adapter", () => {
     api.dispose()
   })
 
-  test("in-flight speed uses accumulated stream text, not just timestamps", () => {
+  test("in-flight speed counts streamed chunks, not the durable part rewrite", () => {
     const fake = fakeContext()
     const api = createV2Api(fake.ctx)
+    const speed = createInstantSpeedTracker()
+    let at = 0
+    api.event.on("delta", (event) => speed.addChars(event.messageID, event.chars ?? 0, (at += 100)))
+    api.event.on("part", (event) => {
+      const chars = (api.state.part(event.part.messageID) ?? []).reduce((n, p) => n + (p.text?.length ?? 0), 0)
+      speed.sample(event.part.messageID, chars, 1000)
+    })
+
     fake.emit({ type: "session.text.started", created: 1000, data: { sessionID: "ses_1", assistantMessageID: "msg_1" } })
+    for (let i = 0; i < 10; i++) {
+      fake.emit({
+        type: "session.text.delta",
+        created: 1100 + i * 100,
+        data: { sessionID: "ses_1", assistantMessageID: "msg_1", delta: "a".repeat(40) },
+      })
+    }
+    // The finished part rewrites the store with the whole answer. Counting that read-back
+    // as one second of output is what used to print impossible speeds.
     fake.emit({
-      type: "session.text.delta",
-      created: 1100,
-      data: { sessionID: "ses_1", assistantMessageID: "msg_1", delta: "a".repeat(400) },
+      type: "session.text.ended",
+      created: 2000,
+      data: { sessionID: "ses_1", assistantMessageID: "msg_1", text: "a".repeat(400) },
     })
+
     const message = toAssistantMessage(assistant({ time: { created: 1000 } }), "ses_1")
-    const tick = advanceStreamingNow(initialStreamingTickState(), {
-      messages: [message],
-      part: api.state.part,
-      now: 3000,
-    })
-    expect(tick.phase).toBe("active")
-    expect(tick.speed).toBeGreaterThan(0)
+    const now = measureStreamingNow({ messages: [message], speed, now: 1000 })
+    expect(now.phase).toBe("active")
+    expect(now.speed).toBeCloseTo(400 / DEFAULT_CHARS_PER_TOKEN, 1)
     api.dispose()
   })
 

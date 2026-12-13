@@ -1,52 +1,46 @@
 import type { AssistantMessage } from "./types.ts"
-import { estimateStreamingSpeed, formatTokenSpeed, formatTokenTpot } from "./token-speed.ts"
-import { STREAM_PART_TYPES } from "./first-part-time.ts"
+import { formatInstantSpeed, formatInstantTpot } from "./token-speed.ts"
+import type { InstantSpeedTracker } from "./instant-speed.ts"
 
-export type StreamingPhase = "idle" | "warmup" | "active" | "hold"
+export type StreamingPhase = "idle" | "warmup" | "active"
 
-export const STREAMING_HOLD_MS = 2000
-
-export type StreamingTickState = {
-  holdUntil: number
-  lastActiveSpeed: number
-  wasInFlight: boolean
+/** Shown in the **Now** row: what the trailing window measured, and how far to trust it. */
+export type StreamingNow = {
+  phase: StreamingPhase
+  /** Tokens produced inside the trailing window (tok/s); 0 while nothing is generated. */
+  speed: number
+  /** A finished message calibrated chars→tokens, so the number is not a `~` estimate. */
+  exact: boolean
 }
 
-export const initialStreamingTickState = (): StreamingTickState => ({
-  holdUntil: 0,
-  lastActiveSpeed: 0,
-  wasInFlight: false,
+/** Shown when the request is in flight but no token has arrived yet (TTFT wait). */
+export const STREAMING_NO_DATA = "—"
+
+export const initialStreamingNow = (): StreamingNow => ({
+  phase: "idle",
+  speed: 0,
+  exact: false,
 })
 
-export type StreamingNowTone = "live" | "fading" | "idle"
+export type StreamingNowTone = "live" | "idle"
 
 export function formatStreamingNowDisplay(
   phase: StreamingPhase,
   speed: number,
   idleLabel: string,
   useTps = false,
+  exact = false,
 ): { value: string; tone: StreamingNowTone } {
-  const format = useTps
-    ? (spd: number | undefined) =>
-        spd !== undefined && spd > 0 ? formatTokenSpeed(spd) : "—"
-    : (spd: number | undefined) =>
-        formatTokenTpot(spd !== undefined && spd > 0 ? 1000 / spd : undefined)
-
-  const prefixEstimate = (val: string) =>
-    val !== "—" && !val.startsWith("<") ? "~" : ""
-
   switch (phase) {
     case "idle":
       return { value: idleLabel, tone: "idle" }
     case "warmup":
-      return { value: format(undefined), tone: "live" }
+      return { value: STREAMING_NO_DATA, tone: "live" }
     case "active": {
-      const val = format(speed > 0 ? speed : undefined)
-      return { value: prefixEstimate(val) + val, tone: "live" }
-    }
-    case "hold": {
-      const val = format(speed > 0 ? speed : undefined)
-      return { value: prefixEstimate(val) + val, tone: "fading" }
+      const val = useTps ? formatInstantSpeed(speed) : formatInstantTpot(speed)
+      // Only the chars→tokens conversion is estimated; a silent window (0) is exact.
+      const prefix = !exact && speed > 0 && !val.startsWith("<") ? "~" : ""
+      return { value: prefix + val, tone: "live" }
     }
   }
 }
@@ -58,72 +52,26 @@ function inFlightAssistant(messages: AssistantMessage[]): AssistantMessage | und
   return last
 }
 
-function measureInFlightSpeed(
-  msg: AssistantMessage,
-  part: ((id: string) => ReadonlyArray<{ type: string; text?: string }> | undefined) | undefined,
-  now: number,
-  firstPartTime?: ReadonlyMap<string, number>,
-): number {
-  const messageId = msg.id ?? msg.messageID
-  const created = msg.time?.created
-  if (!messageId || typeof created !== "number" || !part) return 0
-  const parts = part(messageId)
-  if (!parts?.length) return 0
-  const text = parts
-    .filter((p) => STREAM_PART_TYPES.has(p.type))
-    .map((p) => p.text ?? "")
-    .join("")
-  const firstTime = firstPartTime?.get(messageId)
-  return estimateStreamingSpeed(text, created, now, firstTime)
-}
-
-export function advanceStreamingNow(
-  prev: StreamingTickState,
-  input: {
-    messages: AssistantMessage[]
-    part?: (id: string) => ReadonlyArray<{ type: string; text?: string }> | undefined
-    now: number
-    firstPartTime?: ReadonlyMap<string, number>
-  },
-): StreamingTickState & { phase: StreamingPhase; speed: number } {
+/**
+ * Measure the in-flight assistant message over the trailing window (see
+ * `instant-speed.ts`), so **Now** is the speed of the last second only:
+ *
+ * - `warmup` — request running, no stream sample yet (TTFT wait) → `—`
+ * - `active` — streaming; 0 whenever the last second brought no output → `0 tok/s`
+ * - `idle`   — nothing in flight → the idle label
+ *
+ * There is deliberately no post-stream "hold": when the model stops generating, the
+ * number stops with it.
+ */
+export function measureStreamingNow(input: {
+  messages: AssistantMessage[]
+  speed: InstantSpeedTracker
+  now: number
+}): StreamingNow {
+  const exact = input.speed.isCalibrated()
   const inFlight = inFlightAssistant(input.messages)
-
-  if (inFlight) {
-    const speed = measureInFlightSpeed(inFlight, input.part, input.now, input.firstPartTime)
-    const phase: StreamingPhase = speed > 0 ? "active" : "warmup"
-    return {
-      holdUntil: 0,
-      lastActiveSpeed: speed > 0 ? speed : prev.lastActiveSpeed,
-      wasInFlight: true,
-      phase,
-      speed: phase === "active" ? speed : 0,
-    }
-  }
-
-  let holdUntil = prev.holdUntil
-  // Only extend hold window on the first tick after in-flight ends (wasInFlight=true → false
-  // transition). Subsequent idle ticks keep prev.holdUntil so the window doesn't drift.
-  // If the stream restarts (wasInFlight becomes true again), holdUntil resets to 0 (see
-  // in-flight branch above), so there is no stale window from the previous generation.
-  if (prev.wasInFlight && prev.lastActiveSpeed > 0) {
-    holdUntil = input.now + STREAMING_HOLD_MS
-  }
-
-  if (holdUntil > input.now && prev.lastActiveSpeed > 0) {
-    return {
-      holdUntil,
-      lastActiveSpeed: prev.lastActiveSpeed,
-      wasInFlight: false,
-      phase: "hold",
-      speed: prev.lastActiveSpeed,
-    }
-  }
-
-  return {
-    holdUntil: 0,
-    lastActiveSpeed: prev.lastActiveSpeed,
-    wasInFlight: false,
-    phase: "idle",
-    speed: 0,
-  }
+  const messageID = inFlight?.id ?? inFlight?.messageID
+  if (!inFlight || !messageID) return { phase: "idle", speed: 0, exact }
+  if (!input.speed.hasSample(messageID)) return { phase: "warmup", speed: 0, exact }
+  return { phase: "active", speed: input.speed.tokensInWindow(messageID, input.now), exact }
 }
