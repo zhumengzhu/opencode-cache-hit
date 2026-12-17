@@ -15,10 +15,22 @@ export type FirstPartTimeTracker = {
   dispose: () => void
 }
 
-export function createFirstPartTimeTracker(): FirstPartTimeTracker {
+const DEFAULT_MAX_ENTRIES = 500
+
+export function createFirstPartTimeTracker(opts?: { maxEntries?: number }): FirstPartTimeTracker {
   let disposed = false
+  const maxEntries = opts?.maxEntries ?? DEFAULT_MAX_ENTRIES
   const firstPartTime = new Map<string, number>()
   const firstPartSource = new Map<string, "sdk" | "tui">()
+
+  const evictIfNeeded = () => {
+    while (firstPartTime.size > maxEntries) {
+      const oldest = firstPartTime.keys().next().value
+      if (oldest === undefined) return
+      firstPartTime.delete(oldest)
+      firstPartSource.delete(oldest)
+    }
+  }
 
   const handlePart = (
     messageID: string,
@@ -42,6 +54,7 @@ export function createFirstPartTimeTracker(): FirstPartTimeTracker {
     if (existing === undefined) {
       firstPartTime.set(messageID, startTime)
       firstPartSource.set(messageID, source)
+      evictIfNeeded()
       return true
     }
 

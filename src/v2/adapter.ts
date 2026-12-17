@@ -160,6 +160,7 @@ export function createV2Api(ctx: V2Context): V2Api {
       .then(() => {
         synced.add(sessionID)
         evictOldest(synced, MAX_SYNCED_SESSIONS)
+        emit({ type: "tick" })
       })
       .catch(() => {})
       .finally(() => {

@@ -198,7 +198,7 @@ export function useCacheHitMetrics(props: {
   const useTps = createMemo(() => props.display.speedUnit === "tps")
 
   const lastSpeed = createMemo(() => {
-    const msgs = props.messages()
+    const msgs = metricInput()
     const firstPartTime = props.firstPartTime()
     for (let i = msgs.length - 1; i >= 0; i--) {
       if (!isInteractiveAssistantMessage(msgs[i])) continue
@@ -221,14 +221,14 @@ export function useCacheHitMetrics(props: {
 
   const avgSpeed = createMemo(() => {
     if (useTps()) {
-      const v = computeAvgTokenSpeed(props.messages(), props.firstPartTime())
+      const v = computeAvgTokenSpeed(metricInput(), props.firstPartTime())
       return v === 0 ? undefined : v
     }
-    return computeAvgTokenTpotMs(props.messages(), props.firstPartTime())
+    return computeAvgTokenTpotMs(metricInput(), props.firstPartTime())
   })
 
   const speedValues = createMemo(() => {
-    const msgs = props.messages()
+    const msgs = metricInput()
     const firstPartTime = props.firstPartTime()
     const records = msgs
       .filter((msg) => isInteractiveAssistantMessage(msg) && msg.time?.completed)
@@ -255,13 +255,12 @@ export function useCacheHitMetrics(props: {
 
   const sparkline = createMemo(() => formatSparkline(speedValues()))
 
-  const lastTtft = createMemo(() => {
-    const msgs = props.messages()
+  const findLastTtft = (msgs: readonly AssistantMessage[], firstPartTime: ReadonlyMap<string, number>) => {
     for (let i = msgs.length - 1; i >= 0; i--) {
       if (!isInteractiveAssistantMessage(msgs[i])) continue
       const msgID = msgs[i].id ?? msgs[i].messageID
       if (!msgID) continue
-      const firstTime = props.firstPartTime().get(msgID)
+      const firstTime = firstPartTime.get(msgID)
       if (firstTime === undefined) continue
       const timing = timingFromAssistantMessage(msgs[i])
       if (!timing) continue
@@ -269,6 +268,11 @@ export function useCacheHitMetrics(props: {
       return firstTime - timing.created
     }
     return undefined
+  }
+
+  const lastTtft = createMemo(() => {
+    const firstPartTime = props.firstPartTime()
+    return findLastTtft(props.messages(), firstPartTime) ?? findLastTtft(metricInput(), firstPartTime)
   })
 
   const lastTtftLabel = createMemo(() => {
