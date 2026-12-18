@@ -6,8 +6,10 @@
  *   bun scripts/timeline-dashboard.ts ~/logs/timeline-*.jsonl             # globs expanded by script
  *   bun scripts/timeline-dashboard.ts --open                              # open browser after write
  *   bun scripts/timeline-dashboard.ts -o /tmp/report.html                 # custom output
+ *   bun scripts/timeline-dashboard.ts --serve                             # live HTTP server (127.0.0.1:8787)
+ *   bun scripts/timeline-dashboard.ts --serve --port 9000 --open          # live server + open browser
  *
- * Default output: /tmp/timeline-dashboard-YYYY-MM-DD-HHmmss.html
+ * Default static output: /tmp/timeline-dashboard-YYYY-MM-DD-HHmmss.html
  * Browser is NOT opened unless you pass --open.
  */
 
@@ -25,6 +27,7 @@ import {
 import { loadPluginConfig } from "../src/load-config.ts"
 import { recomputeRecordCost } from "../src/dynamic-pricing/recompute.ts"
 import type { DynamicPricingConfig } from "../src/dynamic-pricing/types.ts"
+import type { PluginConfig } from "../src/plugin-config.ts"
 import type { LlmCallRecord } from "../src/timeline/types.ts"
 import type { ProviderInfo } from "../src/types.ts"
 import { parseJsonc } from "../src/jsonc.ts"
@@ -118,35 +121,99 @@ function timestampSuffix(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
 }
 
-function parseArgs(argv: string[]) {
+export type ParsedArgs = {
+  patterns: string[]
+  output: string
+  outputExplicit: boolean
+  open: boolean
+  serve: boolean
+  host: string
+  port: number
+  help: boolean
+}
+
+const USAGE =
+  "usage: bun scripts/timeline-dashboard.ts [files...] [-o path] [--open] [--serve] [--port N] [--host ADDR]\n" +
+  "  -o, --output  write static HTML to a custom path (default: /tmp/timeline-dashboard-<ts>.html)\n" +
+  "  --open        open the HTML file or server URL in the default browser (macOS/Linux/Windows)\n" +
+  "  --serve       start a live HTTP server with manual/auto refresh (works over SSH tunnels)\n" +
+  "  --port N      port for --serve (default: 8787; 0 for an ephemeral port)\n" +
+  "  --host ADDR   bind address for --serve (default: 127.0.0.1)"
+
+function splitFlagValue(arg: string): [string, string | undefined] {
+  const eq = arg.indexOf("=")
+  return eq === -1 ? [arg, undefined] : [arg.slice(0, eq), arg.slice(eq + 1)]
+}
+
+function validateHost(host: string): string {
+  if (!host || /[\s/?#@]/.test(host)) {
+    throw new Error(`--host invalid address: ${host || "(empty)"}`)
+  }
+  return host
+}
+
+export function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = []
   let output = `/tmp/timeline-dashboard-${timestampSuffix()}.html`
+  let outputExplicit = false
   let open = false
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === "-o" || a === "--output") {
-      const next = argv[++i]
-      if (!next) {
-        console.error("error: -o/--output requires a path")
-        process.exit(1)
-      }
-      output = next
-    } else if (a === "--open") {
-      open = true
-    } else if (a === "-h" || a === "--help") {
-      console.error(
-        "usage: bun scripts/timeline-dashboard.ts [files...] [-o path] [--open]\n" +
-          "  --open   open the HTML file in the default browser (macOS/Linux/Windows)",
-      )
-      process.exit(0)
-    } else if (a.startsWith("-")) {
-      console.error(`error: unknown option ${a}`)
-      process.exit(1)
-    } else {
-      positional.push(a)
+  let serve = false
+  let host = "127.0.0.1"
+  let port = 8787
+  let help = false
+
+  for (const a of argv) {
+    if (a === "--") break
+    if (a === "-h" || a === "--help") {
+      return { patterns: positional, output, outputExplicit, open, serve, host, port, help: true }
     }
   }
-  return { patterns: positional, output, open }
+
+  let afterDash = false
+  for (let i = 0; i < argv.length; i++) {
+    const raw = argv[i]
+    if (afterDash) {
+      positional.push(raw)
+      continue
+    }
+    if (raw === "--") {
+      afterDash = true
+      continue
+    }
+    const [flag, inlineVal] = splitFlagValue(raw)
+    const takeValue = (errMsg: string): string => {
+      if (inlineVal !== undefined) {
+        if (!inlineVal) throw new Error(errMsg)
+        return inlineVal
+      }
+      const next = argv[++i]
+      if (!next || next.startsWith("-")) throw new Error(errMsg)
+      return next
+    }
+    if (flag === "-o" || flag === "--output") {
+      output = takeValue("-o/--output requires a path")
+      outputExplicit = true
+    } else if (flag === "--open" && inlineVal === undefined) {
+      open = true
+    } else if (flag === "--serve" && inlineVal === undefined) {
+      serve = true
+    } else if (flag === "--port") {
+      const next = inlineVal !== undefined ? inlineVal : argv[++i]
+      if (!next || !/^\d+$/.test(next)) throw new Error("--port requires an integer between 0 and 65535")
+      const n = Number(next)
+      if (!Number.isInteger(n) || n < 0 || n > 65535) {
+        throw new Error("--port requires an integer between 0 and 65535")
+      }
+      port = n
+    } else if (flag === "--host") {
+      host = validateHost(takeValue("--host requires an address"))
+    } else if (raw.startsWith("-")) {
+      throw new Error(`unknown option ${raw}`)
+    } else {
+      positional.push(raw)
+    }
+  }
+  return { patterns: positional, output, outputExplicit, open, serve, host, port, help }
 }
 
 function expandUserPath(p: string): string {
@@ -185,7 +252,7 @@ export async function expandPattern(pattern: string): Promise<string[]> {
   return out.sort()
 }
 
-async function resolveInputPaths(patterns: string[]): Promise<string[]> {
+export async function resolveInputPaths(patterns: string[]): Promise<string[]> {
   if (patterns.length > 0) {
     const paths: string[] = []
     for (const pat of patterns) {
@@ -201,7 +268,7 @@ async function resolveInputPaths(patterns: string[]): Promise<string[]> {
     .map((f) => resolve(logDir, f))
 }
 
-function isValidRecord(v: unknown): v is LlmCallRecord {
+export function isValidRecord(v: unknown): v is LlmCallRecord {
   if (!v || typeof v !== "object") return false
   const r = v as Record<string, unknown>
   if (r.schema !== 1) return false
@@ -218,9 +285,60 @@ function isValidRecord(v: unknown): v is LlmCallRecord {
   return true
 }
 
-function sortKey(r: LlmCallRecord): number {
+export function sortKey(r: LlmCallRecord): number {
   const ts = r.completedAt ?? r.created
   return new Date(ts).getTime() || 0
+}
+
+/** Merge one parsed record into `records`/`indexByKey` using the newest complete record per `messageKey`. */
+export function mergeRecordInto(
+  records: LlmCallRecord[],
+  indexByKey: Map<string, number>,
+  parsed: LlmCallRecord,
+): "inserted" | "updated" | "ignored" {
+  const key = typeof parsed.messageKey === "string" ? parsed.messageKey : ""
+  if (key) {
+    const prevIdx = indexByKey.get(key)
+    if (prevIdx !== undefined) {
+      // Same message logged repeatedly (mid-stream flushes with flushIncomplete): keep the
+      // newest by recordedAt — parsed, since the strings carry local offsets and paths sort
+      // oldest rotation backups last — but never let an incomplete one replace a complete one.
+      const prev = records[prevIdx]
+      if (prev.isComplete && !parsed.isComplete) return "ignored"
+      const at = Date.parse(typeof parsed.recordedAt === "string" ? parsed.recordedAt : "") || 0
+      const prevAt = Date.parse(typeof prev.recordedAt === "string" ? prev.recordedAt : "") || 0
+      if (at < prevAt) return "ignored"
+      records[prevIdx] = parsed
+      return "updated"
+    }
+    indexByKey.set(key, records.length)
+  }
+  records.push(parsed)
+  return "inserted"
+}
+
+export function parseRecordLines(
+  text: string,
+  records: LlmCallRecord[],
+  indexByKey: Map<string, number>,
+): { skippedInvalid: number; skippedMalformed: number } {
+  let skippedInvalid = 0
+  let skippedMalformed = 0
+  for (const line of text.split("\n")) {
+    const s = line.trim()
+    if (!s) continue
+    try {
+      const parsed: unknown = JSON.parse(s)
+      if (!isValidRecord(parsed)) {
+        skippedInvalid++
+        continue
+      }
+      mergeRecordInto(records, indexByKey, parsed)
+    } catch {
+      skippedMalformed++
+    }
+  }
+  return { skippedInvalid, skippedMalformed }
 }
 
 export async function loadRecords(paths: string[]): Promise<LlmCallRecord[]> {
@@ -231,37 +349,9 @@ export async function loadRecords(paths: string[]): Promise<LlmCallRecord[]> {
   for (const p of paths) {
     if (!existsSync(p)) continue
     const text = await Bun.file(p).text()
-    for (const line of text.split("\n")) {
-      const s = line.trim()
-      if (!s) continue
-      try {
-        const parsed: unknown = JSON.parse(s)
-        if (!isValidRecord(parsed)) {
-          skippedInvalid++
-          continue
-        }
-        const key = typeof parsed.messageKey === "string" ? parsed.messageKey : ""
-        if (key) {
-          const prevIdx = indexByKey.get(key)
-          if (prevIdx !== undefined) {
-            // Same message logged repeatedly (mid-stream flushes with flushIncomplete): keep the
-            // newest by recordedAt — parsed, since the strings carry local offsets and paths sort
-            // oldest rotation backups last — but never let an incomplete one replace a complete one.
-            const prev = records[prevIdx]
-            if (prev.isComplete && !parsed.isComplete) continue
-            const at = Date.parse(typeof parsed.recordedAt === "string" ? parsed.recordedAt : "") || 0
-            const prevAt = Date.parse(typeof prev.recordedAt === "string" ? prev.recordedAt : "") || 0
-            if (at < prevAt) continue
-            records[prevIdx] = parsed
-            continue
-          }
-          indexByKey.set(key, records.length)
-        }
-        records.push(parsed)
-      } catch {
-        skippedMalformed++
-      }
-    }
+    const res = parseRecordLines(text, records, indexByKey)
+    skippedInvalid += res.skippedInvalid
+    skippedMalformed += res.skippedMalformed
   }
   if (skippedInvalid > 0 || skippedMalformed > 0) {
     console.error(
@@ -286,11 +376,31 @@ function embedJson(json: string): string {
   return json.replace(/</g, "\\u003c")
 }
 
-function genHTML(data: LlmCallRecord[], cost: CostDisplayEmbed): string {
+export function genHTML(
+  data: LlmCallRecord[],
+  cost: CostDisplayEmbed,
+  options?: { live?: boolean; initialEtag?: string; initialCursor?: string },
+): string {
+  const live = options?.live === true
   const jsonData = embedJson(JSON.stringify(data))
   const jsonCost = embedJson(JSON.stringify(cost))
+  const jsonInitialEtag = embedJson(JSON.stringify(options?.initialEtag ?? null))
+  const jsonInitialCursor = embedJson(JSON.stringify(options?.initialCursor ?? null))
+  const liveBarHtml = live
+    ? `<div class="live-bar" id="liveBar">
+  <button type="button" id="btnRefresh">Refresh</button>
+  <label for="autoRefresh">Auto</label>
+  <select id="autoRefresh">
+    <option value="0" selected>Off</option>
+    <option value="5000">5s</option>
+    <option value="15000">15s</option>
+    <option value="30000">30s</option>
+  </select>
+  <span class="muted" id="liveStatus"></span>
+</div>`
+    : ""
 
-  const parts = `<!DOCTYPE html>
+  let template = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -344,11 +454,21 @@ tr:hover td{background:#1c2128}
 .dg-value{font-size:13px;color:#e6edf3;font-family:"SF Mono",monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dg-value pre{white-space:pre-wrap;word-break:break-all;margin:0}
 .tip-box{position:fixed;max-width:360px;padding:8px 12px;background:#1c2128;border:1px solid #30363d;border-radius:6px;font-size:12px;line-height:1.5;color:#e6edf3;pointer-events:none;z-index:999;display:none;box-shadow:0 4px 12px rgba(0,0,0,.4)}
+.header-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px}
+.header-row h1{margin-bottom:0}
+.live-bar{display:flex;align-items:center;gap:8px;font-size:13px}
+.live-bar label{color:#8b949e}
+.live-bar button,.live-bar select{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:5px 10px;font-size:13px;cursor:pointer}
+.live-bar button:hover{background:#30363d}
+.live-bar button:disabled{opacity:.6;cursor:default}
 </style>
 </head>
 <body>
 
-<h1>Timeline Dashboard</h1>
+<div class="header-row">
+  <h1>Timeline Dashboard</h1>
+  TMPL_LIVE_BAR
+</div>
 <p class="sub" id="subtitle">Loading...</p>
 <p class="sub" id="costNote" style="display:none;margin-top:-8px"></p>
 
@@ -432,6 +552,9 @@ tr:hover td{background:#1c2128}
 
 <script>
 var RAW_DATA = TMPL_DATA
+var LIVE_MODE = TMPL_LIVE_MODE
+var INITIAL_ETAG = TMPL_INITIAL_ETAG
+var INITIAL_CURSOR = TMPL_INITIAL_CURSOR
 var EXPAND_FIELDS = ["schema","producer","recordedAt","sessionId","rootSessionId","scope","messageKey","modelId","created","completedAt","durationMs","isComplete","input","output","reasoning","cacheRead","cacheWrite","cost","hitPercent","skippedForHit","skippedForMetrics","ttftMs","ttftSource","tps","tpot","itlP50","itlP90","itlCount","finish","toolDurations"]
 
 function fmtTtft(ms) { if (ms == null) return "-"; return ms < 1000 ? ms + "ms" : (ms / 1000).toFixed(1) + "s" }
@@ -507,10 +630,58 @@ function hitValues(rows) {
 }
 
 /* Charts plot on a created-time x axis, so order points by created (records are globally
-   sorted by completion time; concurrent child sessions can interleave the two). Parsed,
-   not string-compared: the ISO strings carry a local offset. */
+   sorted by completion time; concurrent child sessions can interleave the two). Parsed once
+   in O(N) before sorting: the ISO strings carry a local offset. */
 function byCreated(data) {
-  return data.slice().sort(function(a, b){ return (Date.parse(a.created) || 0) - (Date.parse(b.created) || 0) })
+  var n = data.length
+  if (n <= 1) return data.slice()
+  var indexed = new Array(n)
+  for (var i = 0; i < n; i++) {
+    indexed[i] = { row: data[i], time: Date.parse(data[i].created) || 0, index: i }
+  }
+  indexed.sort(function(a, b){ return a.time - b.time || a.index - b.index })
+  var out = new Array(n)
+  for (var k = 0; k < n; k++) out[k] = indexed[k].row
+  return out
+}
+
+var MAX_CHART_POINTS = 500
+
+function buildChartSeries(data) {
+  var sorted = byCreated(data)
+  var n = sorted.length
+  var bucketCount = n <= MAX_CHART_POINTS ? n : MAX_CHART_POINTS
+  var labels = [], dIn = [], dOut = [], dCr = [], dCw = [], dHit = [], dCost = [], dDur = []
+  for (var b = 0; b < bucketCount; b++) {
+    var start = n <= MAX_CHART_POINTS ? b : Math.floor(b * n / bucketCount)
+    var end = n <= MAX_CHART_POINTS ? b + 1 : Math.floor((b + 1) * n / bucketCount)
+    if (end <= start) continue
+    var count = end - start
+    var sIn = 0, sOut = 0, sCr = 0, sCw = 0, sCost = 0, sDur = 0, sHit = 0, hitCnt = 0
+    for (var k = start; k < end; k++) {
+      var item = sorted[k]
+      sIn += item.input
+      sOut += item.output
+      sCr += item.cacheRead
+      sCw += item.cacheWrite
+      sCost += convertCost(costOf(item))
+      sDur += item.durationMs || 0
+      if (item.hitPercent != null) {
+        sHit += item.hitPercent
+        hitCnt++
+      }
+    }
+    var baseLabel = sorted[start].created.slice(0, 19).replace("T", " ")
+    labels.push(count > 1 ? baseLabel + " (\u00d7" + count + ")" : baseLabel)
+    dIn.push(sIn / count)
+    dOut.push(sOut / count)
+    dCr.push(sCr / count)
+    dCw.push(sCw / count)
+    dHit.push(hitCnt > 0 ? sHit / hitCnt : null)
+    dCost.push(sCost / count)
+    dDur.push(sDur / count)
+  }
+  return { labels: labels, dIn: dIn, dOut: dOut, dCr: dCr, dCw: dCw, dHit: dHit, dCost: dCost, dDur: dDur }
 }
 
 function sessionScopeLabel(rows) {
@@ -551,6 +722,10 @@ function renderSummary(data) {
 }
 
 function updateSubtitle(data) {
+  if (RAW_DATA.length === 0 && LIVE_MODE) {
+    document.getElementById("subtitle").textContent = "0 records — waiting for timeline logs..."
+    return
+  }
   var sessions = [...new Set(data.map(function(r){return r.rootSessionId}).filter(Boolean))]
   var models = [...new Set(data.map(function(r){return r.modelId}).filter(Boolean))]
   var producers = [...new Set(data.map(function(r){return r.producer || "unknown"}))]
@@ -559,54 +734,141 @@ function updateSubtitle(data) {
     (models.length?", "+models.join(", "):"")
 }
 
-function setFullDateRange() {
-  if (RAW_DATA.length === 0) return
-  var dates = RAW_DATA.map(function(r){return r.created.slice(0,10)}).filter(function(d,i,a){return a.indexOf(d)===i}).sort()
-  document.getElementById("filterDateFrom").value = dates[0]
-  document.getElementById("filterDateTo").value = dates[dates.length-1]
+var dateFromPinned = false
+var dateToPinned = false
+var autoMinDate = ""
+var autoMaxDate = ""
+
+function uniqueSortedDates() {
+  var set = new Set()
+  for (var i = 0; i < RAW_DATA.length; i++) {
+    set.add(RAW_DATA[i].created.slice(0, 10))
+  }
+  return Array.from(set).sort()
 }
 
-function populateFilters() {
-  var sessions = [...new Set(RAW_DATA.filter(function(r){return r.rootSessionId}).map(function(r){return r.rootSessionId}))].sort()
-  var models = [...new Set(RAW_DATA.filter(function(r){return r.modelId}).map(function(r){return r.modelId}))].sort()
-  var producers = [...new Set(RAW_DATA.map(function(r){return r.producer || "unknown"}))].sort()
-  var selS = document.getElementById("filterSession")
-  sessions.forEach(function(s){ var o=document.createElement("option"); o.value=s; o.textContent=shortSession(s); selS.appendChild(o) })
-  var selM = document.getElementById("filterModel")
-  models.forEach(function(m){ var o=document.createElement("option"); o.value=m; o.textContent=m; selM.appendChild(o) })
-  var selP = document.getElementById("filterProducer")
-  producers.forEach(function(p){ var o=document.createElement("option"); o.value=p; o.textContent=p; selP.appendChild(o) })
-  if (RAW_DATA.length > 0) {
-    setFullDateRange()
+function setFullDateRange() {
+  if (RAW_DATA.length === 0) return
+  var dates = uniqueSortedDates()
+  autoMinDate = dates[0]
+  autoMaxDate = dates[dates.length - 1]
+  dateFromPinned = false
+  dateToPinned = false
+  document.getElementById("filterDateFrom").value = autoMinDate
+  document.getElementById("filterDateTo").value = autoMaxDate
+}
+
+function selectOptionsMatch(sel, values) {
+  if (!sel.options || sel.options.length !== values.length + 1) return false
+  if (sel.options[0].value !== "all") return false
+  for (var i = 0; i < values.length; i++) {
+    if (sel.options[i + 1].value !== values[i]) return false
   }
-  updateSubtitle(RAW_DATA)
+  return true
+}
+
+function rebuildSelect(sel, values, labelFn, preserve) {
+  var prev = preserve ? sel.value : "all"
+  var target = (preserve && (prev === "all" || values.indexOf(prev) !== -1)) ? prev : "all"
+  if (selectOptionsMatch(sel, values)) {
+    if (sel.value !== target) sel.value = target
+    return
+  }
+  sel.options.length = 0
+  var allOpt = document.createElement("option")
+  allOpt.value = "all"
+  allOpt.textContent = "All"
+  sel.appendChild(allOpt)
+  values.forEach(function(v){
+    var o = document.createElement("option")
+    o.value = v
+    o.textContent = labelFn ? labelFn(v) : v
+    sel.appendChild(o)
+  })
+  sel.value = target
+}
+
+function populateFilters(preserve) {
+  var sessionSet = new Set()
+  var modelSet = new Set()
+  var producerSet = new Set()
+  var dateSet = new Set()
+  for (var i = 0; i < RAW_DATA.length; i++) {
+    var r = RAW_DATA[i]
+    if (r.rootSessionId) sessionSet.add(r.rootSessionId)
+    if (r.modelId) modelSet.add(r.modelId)
+    producerSet.add(r.producer || "unknown")
+    dateSet.add(r.created.slice(0, 10))
+  }
+  var sessions = Array.from(sessionSet).sort()
+  var models = Array.from(modelSet).sort()
+  var producers = Array.from(producerSet).sort()
+  rebuildSelect(document.getElementById("filterSession"), sessions, shortSession, preserve)
+  rebuildSelect(document.getElementById("filterModel"), models, null, preserve)
+  rebuildSelect(document.getElementById("filterProducer"), producers, null, preserve)
+  if (RAW_DATA.length > 0) {
+    if (!preserve) {
+      setFullDateRange()
+    } else {
+      var dates = Array.from(dateSet).sort()
+      if (dates.length > 0) {
+        var newMin = dates[0]
+        var newMax = dates[dates.length - 1]
+        var fromEl = document.getElementById("filterDateFrom")
+        var toEl = document.getElementById("filterDateTo")
+        if (fromEl.value && fromEl.value !== autoMinDate) dateFromPinned = true
+        if (toEl.value && toEl.value !== autoMaxDate) dateToPinned = true
+        if (!dateFromPinned || !fromEl.value) {
+          fromEl.value = newMin
+          autoMinDate = newMin
+        }
+        if (!dateToPinned || !toEl.value) {
+          toEl.value = newMax
+          autoMaxDate = newMax
+        }
+      }
+    }
+  } else {
+    autoMinDate = ""
+    autoMaxDate = ""
+    if (!dateFromPinned) document.getElementById("filterDateFrom").value = ""
+    if (!dateToPinned) document.getElementById("filterDateTo").value = ""
+  }
+}
+
+function readFilters() {
+  return {
+    dateFrom: document.getElementById("filterDateFrom").value,
+    dateTo: document.getElementById("filterDateTo").value,
+    session: document.getElementById("filterSession").value,
+    scope: document.getElementById("filterScope").value,
+    producer: document.getElementById("filterProducer").value,
+    model: document.getElementById("filterModel").value,
+    query: document.getElementById("filterSearch").value.toLowerCase()
+  }
+}
+
+function recordMatchesFilters(r, f) {
+  var d = r.created.slice(0, 10)
+  if (f.dateFrom && d < f.dateFrom) return false
+  if (f.dateTo && d > f.dateTo) return false
+  if (f.session !== "all" && r.rootSessionId !== f.session) return false
+  if (f.scope !== "all" && r.scope !== f.scope) return false
+  if (f.producer !== "all" && (r.producer || "unknown") !== f.producer) return false
+  if (f.model !== "all" && r.modelId !== f.model) return false
+  if (f.query) {
+    var mk = (r.messageKey || "").toLowerCase()
+    var rs = (r.rootSessionId || "").toLowerCase()
+    var sid = (r.sessionId || "").toLowerCase()
+    var mid = (r.modelId || "").toLowerCase()
+    if (mk.indexOf(f.query) === -1 && rs.indexOf(f.query) === -1 && sid.indexOf(f.query) === -1 && mid.indexOf(f.query) === -1) return false
+  }
+  return true
 }
 
 function getFilteredData() {
-  var df = document.getElementById("filterDateFrom").value
-  var dt = document.getElementById("filterDateTo").value
-  var sess = document.getElementById("filterSession").value
-  var sc = document.getElementById("filterScope").value
-  var prod = document.getElementById("filterProducer").value
-  var mdl = document.getElementById("filterModel").value
-  var q = document.getElementById("filterSearch").value.toLowerCase()
-  return RAW_DATA.filter(function(r){
-    var d = r.created.slice(0,10)
-    if (df && d<df) return false
-    if (dt && d>dt) return false
-    if (sess!=="all" && r.rootSessionId!==sess) return false
-    if (sc!=="all" && r.scope!==sc) return false
-    if (prod!=="all" && (r.producer||"unknown")!==prod) return false
-    if (mdl!=="all" && r.modelId!==mdl) return false
-    if (q) {
-      var mk = (r.messageKey || "").toLowerCase()
-      var rs = (r.rootSessionId || "").toLowerCase()
-      var sid = (r.sessionId || "").toLowerCase()
-      var mid = (r.modelId || "").toLowerCase()
-      if (mk.indexOf(q)===-1 && rs.indexOf(q)===-1 && sid.indexOf(q)===-1 && mid.indexOf(q)===-1) return false
-    }
-    return true
-  })
+  var f = readFilters()
+  return RAW_DATA.filter(function(r){ return recordMatchesFilters(r, f) })
 }
 
 var chartTokens = null, chartHitCost = null, chartDuration = null
@@ -615,22 +877,35 @@ function chartAvailable() { return typeof Chart !== "undefined" }
 
 function chartCtx(id) { try { return document.getElementById(id).getContext("2d") } catch(e){ return null } }
 
-function buildTokenChart(data) {
+function buildTokenChart(series) {
   if (!chartAvailable()) return
   var ctx = chartCtx("chartTokens")
   if (!ctx) return
-  data = byCreated(data)
   var stacked = document.getElementById("toggleStack").checked
-  if (chartTokens) chartTokens.destroy()
+  var labels = series.labels
+  var dIn = series.dIn
+  var dOut = series.dOut
+  var dCr = series.dCr
+  var dCw = series.dCw
+  if (chartTokens) {
+    chartTokens.data.labels = labels
+    chartTokens.data.datasets[0].data = dIn
+    chartTokens.data.datasets[1].data = dOut
+    chartTokens.data.datasets[2].data = dCr
+    chartTokens.data.datasets[3].data = dCw
+    chartTokens.options.scales.y.stacked = stacked
+    chartTokens.update("none")
+    return
+  }
   chartTokens = new Chart(ctx, {
     type: "bar",
     data: {
-      labels: data.map(function(r){return r.created.slice(0,19).replace("T"," ")}),
+      labels: labels,
       datasets: [
-        { label:"Input", data:data.map(function(r){return r.input}), backgroundColor:"#58a6ff80", borderColor:"#58a6ff", borderWidth:1 },
-        { label:"Output", data:data.map(function(r){return r.output}), backgroundColor:"#3fb95080", borderColor:"#3fb950", borderWidth:1 },
-        { label:"Cache Read", data:data.map(function(r){return r.cacheRead}), backgroundColor:"#d2992280", borderColor:"#d29922", borderWidth:1 },
-        { label:"Cache Write", data:data.map(function(r){return r.cacheWrite}), backgroundColor:"#a371f780", borderColor:"#a371f7", borderWidth:1 }
+        { label:"Input", data:dIn, backgroundColor:"#58a6ff80", borderColor:"#58a6ff", borderWidth:1 },
+        { label:"Output", data:dOut, backgroundColor:"#3fb95080", borderColor:"#3fb950", borderWidth:1 },
+        { label:"Cache Read", data:dCr, backgroundColor:"#d2992280", borderColor:"#d29922", borderWidth:1 },
+        { label:"Cache Write", data:dCw, backgroundColor:"#a371f780", borderColor:"#a371f7", borderWidth:1 }
       ]
     },
     options: {
@@ -644,21 +919,31 @@ function buildTokenChart(data) {
   })
 }
 
-function buildHitCostChart(data) {
+function buildHitCostChart(series) {
   if (!chartAvailable()) return
   var ctx = chartCtx("chartHitCost")
   if (!ctx) return
-  data = byCreated(data)
-  if (chartHitCost) chartHitCost.destroy()
+  var labels = series.labels
+  var dHit = series.dHit
+  var dCost = series.dCost
+  if (chartHitCost) {
+    chartHitCost.data.labels = labels
+    chartHitCost.data.datasets[0].data = dHit
+    chartHitCost.data.datasets[1].data = dCost
+    chartHitCost.data.datasets[1].label = COST_DISPLAY.chartLabel
+    chartHitCost.options.scales.y1.title.text = COST_DISPLAY.chartLabel
+    chartHitCost.update("none")
+    return
+  }
   chartHitCost = new Chart(ctx, {
     type: "line",
     data: {
-      labels: data.map(function(r){return r.created.slice(0,19).replace("T"," ")}),
+      labels: labels,
       datasets: [
-        { label:"Hit %", data:data.map(function(r){return r.hitPercent}), yAxisID:"y",
+        { label:"Hit %", data:dHit, yAxisID:"y",
           borderColor:"#3fb950", backgroundColor:"#3fb95022", fill:true, tension:0.2,
           pointRadius:2, pointBackgroundColor:"#3fb950" },
-        { label:COST_DISPLAY.chartLabel, data:data.map(function(r){return convertCost(costOf(r))}), yAxisID:"y1",
+        { label:COST_DISPLAY.chartLabel, data:dCost, yAxisID:"y1",
           borderColor:"#f85149", backgroundColor:"#f8514922", fill:true, tension:0.2,
           pointRadius:2, pointBackgroundColor:"#f85149" }
       ]
@@ -675,18 +960,24 @@ function buildHitCostChart(data) {
   })
 }
 
-function buildDurationChart(data) {
+function buildDurationChart(series) {
   if (!chartAvailable()) return
   var ctx = chartCtx("chartDuration")
   if (!ctx) return
-  data = byCreated(data)
-  if (chartDuration) chartDuration.destroy()
+  var labels = series.labels
+  var dDur = series.dDur
+  if (chartDuration) {
+    chartDuration.data.labels = labels
+    chartDuration.data.datasets[0].data = dDur
+    chartDuration.update("none")
+    return
+  }
   chartDuration = new Chart(ctx, {
     type: "bar",
     data: {
-      labels: data.map(function(r){return r.created.slice(0,19).replace("T"," ")}),
+      labels: labels,
       datasets: [
-        { label:"Duration (ms)", data:data.map(function(r){return r.durationMs||0}), backgroundColor:"#58a6ff80", borderColor:"#58a6ff", borderWidth:1 }
+        { label:"Duration (ms)", data:dDur, backgroundColor:"#58a6ff80", borderColor:"#58a6ff", borderWidth:1 }
       ]
     },
     options: {
@@ -867,17 +1158,20 @@ function refresh() {
   var data = getFilteredData()
   renderSummary(data)
   updateSubtitle(data)
-  buildTokenChart(data)
-  buildHitCostChart(data)
-  buildDurationChart(data)
+  if (chartAvailable()) {
+    var series = buildChartSeries(data)
+    buildTokenChart(series)
+    buildHitCostChart(series)
+    buildDurationChart(series)
+  }
   renderSessionTable(data)
   renderDetailTable(data)
 }
 
 var searchTimer = null
 document.getElementById("toggleStack").addEventListener("change", refresh)
-document.getElementById("filterDateFrom").addEventListener("change", refresh)
-document.getElementById("filterDateTo").addEventListener("change", refresh)
+document.getElementById("filterDateFrom").addEventListener("change", function(){ dateFromPinned = true; refresh() })
+document.getElementById("filterDateTo").addEventListener("change", function(){ dateToPinned = true; refresh() })
 document.getElementById("filterSession").addEventListener("change", refresh)
 document.getElementById("filterScope").addEventListener("change", refresh)
 document.getElementById("filterProducer").addEventListener("change", refresh)
@@ -920,16 +1214,184 @@ document.getElementById("filterReset").addEventListener("click", function(){
 })
 
 applyCostLabels()
-populateFilters()
+populateFilters(false)
 applySortIndicators()
 refresh()
+
+if (LIVE_MODE) {
+  var lastEtag = INITIAL_ETAG
+  var lastCursor = INITIAL_CURSOR
+  var liveInFlight = false
+  var autoTimer = null
+  var btnRefresh = document.getElementById("btnRefresh")
+  var selAuto = document.getElementById("autoRefresh")
+  var liveStatus = document.getElementById("liveStatus")
+
+  function fmtClock(iso) {
+    var d = iso ? new Date(iso) : new Date()
+    if (isNaN(d.getTime())) d = new Date()
+    var pad = function(n){ return String(n).padStart(2, "0") }
+    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds())
+  }
+
+  function setLastUpdated(iso) {
+    if (liveStatus) liveStatus.textContent = "Last updated: " + fmtClock(iso)
+  }
+
+  setLastUpdated()
+
+  var rawIndexByKey = null
+
+  function clientSortKey(r) {
+    return Date.parse(r.completedAt || r.created) || 0
+  }
+
+  function ensureRawIndex() {
+    if (rawIndexByKey) return rawIndexByKey
+    rawIndexByKey = new Map()
+    for (var i = 0; i < RAW_DATA.length; i++) {
+      var k = RAW_DATA[i].messageKey || ""
+      if (k) rawIndexByKey.set(k, i)
+    }
+    return rawIndexByKey
+  }
+
+  function mergeDeltaRecords(delta) {
+    if (!delta || delta.length === 0) return { changed: false, replaced: false, added: [] }
+    var idxMap = ensureRawIndex()
+    var needsSort = false
+    var replaced = false
+    var added = []
+    for (var i = 0; i < delta.length; i++) {
+      var r = delta[i]
+      var k = r.messageKey || ""
+      if (k && idxMap.has(k)) {
+        RAW_DATA[idxMap.get(k)] = r
+        replaced = true
+        needsSort = true
+      } else {
+        var prevTail = RAW_DATA.length > 0 ? clientSortKey(RAW_DATA[RAW_DATA.length - 1]) : -Infinity
+        if (clientSortKey(r) < prevTail) needsSort = true
+        if (k) idxMap.set(k, RAW_DATA.length)
+        RAW_DATA.push(r)
+        added.push(r)
+      }
+    }
+    if (needsSort) {
+      RAW_DATA.sort(function(a, b){ return clientSortKey(a) - clientSortKey(b) })
+      rawIndexByKey = null
+    }
+    return { changed: true, replaced: replaced, added: added }
+  }
+
+  function applyLiveData(payload) {
+    var costChanged = false
+    if (payload.cost) {
+      var nextCost = ensureCostDisplay(payload.cost)
+      if (JSON.stringify(nextCost) !== JSON.stringify(COST_DISPLAY)) {
+        COST_DISPLAY = nextCost
+        applyCostLabels()
+        costChanged = true
+      }
+    }
+    var incoming = Array.isArray(payload.records) ? payload.records : []
+    if (payload.mode === "delta") {
+      var merged = mergeDeltaRecords(incoming)
+      if (!merged.changed && !costChanged) return
+      populateFilters(true)
+      if (costChanged || merged.replaced) {
+        refresh()
+        return
+      }
+      var f = readFilters()
+      for (var i = 0; i < merged.added.length; i++) {
+        if (recordMatchesFilters(merged.added[i], f)) {
+          refresh()
+          return
+        }
+      }
+      updateSubtitle(getFilteredData())
+      return
+    }
+    RAW_DATA = incoming
+    rawIndexByKey = null
+    populateFilters(true)
+    refresh()
+  }
+
+  function fetchLiveData() {
+    if (liveInFlight) return
+    liveInFlight = true
+    if (btnRefresh) btnRefresh.disabled = true
+    if (liveStatus) liveStatus.textContent = "Refreshing..."
+    var url = lastCursor ? "/api/data?since=" + encodeURIComponent(lastCursor) : "/api/data"
+    var headers = lastEtag ? { "If-None-Match": lastEtag } : {}
+    Promise.resolve(fetch(url, { headers: headers, cache: "no-store" }))
+      .then(function(res){
+        if (res.status === 304) {
+          setLastUpdated()
+          return null
+        }
+        if (!res.ok) throw new Error("HTTP " + res.status)
+        var etag = res.headers && res.headers.get("etag")
+        if (etag) lastEtag = etag
+        return res.json().then(function(payload){
+          if (payload.cursor) lastCursor = payload.cursor
+          applyLiveData(payload)
+          setLastUpdated(payload.updatedAt)
+        })
+      })
+      .catch(function(){
+        if (liveStatus) liveStatus.textContent = "Refresh failed"
+      })
+      .finally(function(){
+        liveInFlight = false
+        if (btnRefresh) btnRefresh.disabled = false
+      })
+  }
+
+  if (btnRefresh) btnRefresh.addEventListener("click", fetchLiveData)
+  if (selAuto) {
+    selAuto.addEventListener("change", function(){
+      if (autoTimer != null) { clearInterval(autoTimer); autoTimer = null }
+      var ms = parseInt(selAuto.value, 10)
+      if (ms > 0) autoTimer = setInterval(fetchLiveData, ms)
+    })
+  }
+}
 </script>
 </body>
-</html>`.split("TMPL_DATA")
-  if (parts.length !== 2) throw new Error("TMPL_DATA placeholder count mismatch")
-  const costParts = parts[1].split("TMPL_COST")
-  if (costParts.length !== 2) throw new Error("TMPL_COST placeholder count mismatch")
-  return parts[0] + jsonData + costParts[0] + jsonCost + costParts[1]
+</html>`
+  const replacements: Array<[string, string]> = [
+    ["TMPL_LIVE_BAR", liveBarHtml],
+    ["TMPL_DATA", jsonData],
+    ["TMPL_LIVE_MODE", live ? "true" : "false"],
+    ["TMPL_INITIAL_ETAG", jsonInitialEtag],
+    ["TMPL_INITIAL_CURSOR", jsonInitialCursor],
+    ["TMPL_COST", jsonCost],
+  ]
+  for (const [token, value] of replacements) {
+    const pieces = template.split(token)
+    if (pieces.length !== 2) throw new Error(`${token} placeholder count mismatch`)
+    template = pieces[0] + value + pieces[1]
+  }
+  return template
+}
+
+export function loadCostContext(pluginConfig?: PluginConfig): {
+  embed: CostDisplayEmbed
+  format: (n: number) => string
+} {
+  try {
+    const cost = normalizeCostDisplay((pluginConfig ?? loadPluginConfig()).cost)
+    return {
+      embed: normalizeCostDisplayEmbed(cost),
+      format: createCostFormatter(cost),
+    }
+  } catch {
+    const cost = normalizeCostDisplay(null)
+    return { embed: normalizeCostDisplayEmbed(cost), format: createCostFormatter(cost) }
+  }
 }
 
 function openInBrowser(filePath: string): void {
@@ -942,7 +1404,61 @@ function openInBrowser(filePath: string): void {
 
 /** CLI entry point. Everything above it is import-safe — see tests/timeline-dashboard-loader.test.ts. */
 export async function main(argv: string[]): Promise<void> {
-  const { patterns, output, open } = parseArgs(argv)
+  let parsed: ParsedArgs
+  try {
+    parsed = parseArgs(argv)
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
+    process.exit(1)
+  }
+  if (parsed.help) {
+    console.error(USAGE)
+    process.exit(0)
+  }
+  const { patterns, output, outputExplicit, open, serve, host, port } = parsed
+  if (serve) {
+    if (outputExplicit) {
+      console.error("warning: -o/--output is ignored when --serve is active")
+    }
+    const { startDashboardServer } = await import("./timeline-dashboard/serve.ts")
+    let server: ReturnType<typeof startDashboardServer>
+    try {
+      server = startDashboardServer({ patterns, host, port })
+    } catch (err) {
+      console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
+      process.exit(1)
+    }
+    const rawHost = server.hostname || host
+    const bareHost = rawHost.replace(/^\[|\]$/g, "")
+    const displayHost = bareHost.includes(":") ? `[${bareHost}]` : bareHost
+    const bindUrl = `http://${displayHost}:${server.port}`
+    const isWildcard = bareHost === "0.0.0.0" || bareHost === "::"
+    const isLoopback = bareHost === "127.0.0.1" || bareHost === "localhost" || bareHost === "::1"
+    const localUrl = `http://127.0.0.1:${server.port}`
+    const openUrl = isWildcard ? localUrl : bindUrl
+    console.error(`Serving timeline dashboard at ${bindUrl}`)
+    if (isWildcard) {
+      console.error(`  Local URL: ${localUrl}`)
+    }
+    if (!isLoopback) {
+      console.error(`warning: listening on non-loopback address ${rawHost} without authentication`)
+    } else {
+      console.error(`  SSH tunnel: ssh -L ${server.port}:127.0.0.1:${server.port} <remote>`)
+    }
+    console.error("Press Ctrl+C to stop.")
+    if (open) {
+      openInBrowser(openUrl)
+      console.error("Opened in browser")
+    }
+    const shutdown = () => {
+      server.stop(true)
+      process.exit(0)
+    }
+    process.on("SIGINT", shutdown)
+    process.on("SIGTERM", shutdown)
+    return
+  }
+
   const paths = await resolveInputPaths(patterns)
   if (paths.length === 0) {
     console.error(
@@ -971,19 +1487,6 @@ export async function main(argv: string[]): Promise<void> {
     const injected = injectDynamicCosts(records, providers, rules)
     if (injected > 0) {
       console.error(`dynamic pricing: recomputed cost for ${injected}/${records.length} records`)
-    }
-  }
-
-  function loadCostContext(): { embed: CostDisplayEmbed; format: (n: number) => string } {
-    try {
-      const cost = normalizeCostDisplay(loadPluginConfig().cost)
-      return {
-        embed: normalizeCostDisplayEmbed(cost),
-        format: createCostFormatter(cost),
-      }
-    } catch {
-      const cost = normalizeCostDisplay(null)
-      return { embed: normalizeCostDisplayEmbed(cost), format: createCostFormatter(cost) }
     }
   }
 
