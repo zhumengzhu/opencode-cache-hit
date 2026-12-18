@@ -20,6 +20,8 @@ type SwitchResult = {
   frameA1: string
   frameB: string
   frameA2: string
+  frameC1: string
+  frameC2: string
 }
 
 const homeDir = mkdtempSync(join(tmpdir(), "cache-hit-switch-home-"))
@@ -76,5 +78,19 @@ describe("V2 sidebar session switching", () => {
     expect(res.frameA2).toContain("90.0%")
     expect(res.frameA2).toContain("alpha-model")
     expect(res.frameA2).toContain("1.2s")
+
+    // ACP replay scenario: ses_c live turn (80.0%, gamma-acp, 900ms TTFT) stays
+    // sticky after switching ses_c -> ses_b -> ses_c even when server replays
+    // tokenless `msg_rep_a_*` rows and a stale `cache.read: 0, output: 0` session.
+    expect(res.frameC1).toContain("80.0%")
+    expect(res.frameC1).toContain("gamma-acp")
+    expect(res.frameC1).toContain("900ms")
+
+    expect(res.frameC2).toContain("80.0%")
+    expect(res.frameC2).toContain("gamma-acp")
+    expect(res.frameC2).toContain("900ms")
+    expect(res.frameC2).toContain("800 tok")
+    expect(res.frameC2).toContain("300 tok")
+    expect(res.frameC2).not.toContain(" 0.0%")
   }, 30_000)
 })

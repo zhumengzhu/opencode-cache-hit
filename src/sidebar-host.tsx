@@ -13,7 +13,13 @@ import { createToolTimingTracker } from "./tool-timing.ts"
 import { createItlTracker } from "./itl-tracker.ts"
 import { createInstantSpeedTracker } from "./instant-speed.ts"
 import type { AssistantMessage, SubAgentSummary, TuiApi } from "./types.ts"
-import { loadSessionMessages, type SessionMessageLoadStatus } from "./session-messages.ts"
+import {
+  hasMessageUsage,
+  loadSessionMessages,
+  mergeHistoryMessage,
+  resolveStickyHistory,
+  type SessionMessageLoadStatus,
+} from "./session-messages.ts"
 import {
   emptySessionSnapshot,
   aggregateFromSessionObject,
@@ -45,6 +51,36 @@ import {
  *
  * Timeline writes are event-driven: message → handleMessage → appendFile.
  */
+const MAX_STICKY_SESSIONS = 100
+/**
+ * Per-TuiApi cache of live assistant messages with real usage, keyed by
+ * sessionId. Survives session switches and sidebar unmount/remount while
+ * staying isolated per plugin instance.
+ */
+const stickyHistoryByApi = new WeakMap<TuiApi, Map<string, AssistantMessage[]>>()
+
+function getStickyStore(api: TuiApi): Map<string, AssistantMessage[]> {
+  let store = stickyHistoryByApi.get(api)
+  if (!store) {
+    store = new Map()
+    stickyHistoryByApi.set(api, store)
+  }
+  return store
+}
+
+function recordStickyMessage(store: Map<string, AssistantMessage[]>, sid: string, msg: AssistantMessage) {
+  if (!sid || msg.role !== "assistant" || !hasMessageUsage([msg])) return
+  const existing = store.get(sid) ?? []
+  const next = mergeHistoryMessage(existing, msg)
+  store.delete(sid)
+  store.set(sid, next)
+  while (store.size > MAX_STICKY_SESSIONS) {
+    const oldest = store.keys().next().value
+    if (oldest === undefined) break
+    store.delete(oldest)
+  }
+}
+
 export function CacheHitSidebarHost(props: {
   sessionId: string
   theme: Record<string, unknown>
@@ -134,21 +170,13 @@ export function CacheHitSidebarHost(props: {
     return props.api.state.session.messages(sid) ?? []
   })
 
-  const mergeHistoryMessage = (messages: readonly AssistantMessage[], update: AssistantMessage) => {
-    const id = update.id ?? update.messageID
-    const next = [...messages]
-    const index = id ? next.findIndex((message) => (message.id ?? message.messageID) === id) : -1
-    if (index >= 0) next[index] = update
-    else next.push(update)
-    next.sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0))
-    return next
-  }
+  const stickyStore = getStickyStore(props.api)
 
   const loadHistory = (sid: string) => {
     const generation = ++historyLoadGeneration
     pendingHistoryUpdates.clear()
     const mirror = untrack(mainMessages)
-    setHistoryMessages(mirror)
+    setHistoryMessages(resolveStickyHistory(mirror, sid ? stickyStore.get(sid) : undefined))
     // Reset to "complete" so a session switch does not carry over the previous
     // session's "capped"/"unavailable" status (which would flash the hint until
     // the new load settles). The real status is set when the request completes.
@@ -160,7 +188,7 @@ export function CacheHitSidebarHost(props: {
       fallback: mirror,
     }).then((result) => {
       if (generation !== historyLoadGeneration) return
-      let merged = result.messages
+      let merged = resolveStickyHistory(result.messages, stickyStore.get(sid))
       for (const update of pendingHistoryUpdates.values()) {
         merged = mergeHistoryMessage(merged, update)
       }
@@ -303,6 +331,9 @@ export function CacheHitSidebarHost(props: {
         }
       }
       if (sid) {
+        if (msg.role === "assistant") {
+          recordStickyMessage(stickyStore, sid, msg)
+        }
         if (sid === props.sessionId && msg.role === "assistant") {
           pendingHistoryUpdates.set(msg.id ?? msg.messageID ?? String(msg.time?.created ?? Date.now()), msg)
           setHistoryMessages((messages) => mergeHistoryMessage(messages, msg))
