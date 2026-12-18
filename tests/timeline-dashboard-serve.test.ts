@@ -140,8 +140,8 @@ describe("parseArgs (--serve)", () => {
       proc.kill("SIGTERM")
     }
     const exitCode = await Promise.race([proc.exited, Bun.sleep(3000).then(() => -1)])
-    expect(stderr).toContain("Serving timeline dashboard at http://0.0.0.0:")
-    expect(stderr).toContain("Local URL: http://127.0.0.1:")
+    expect(stderr).toMatch(/Serving timeline dashboard at http:\/\/0\.0\.0\.0:\d+/)
+    expect(stderr).toMatch(/Local URL: http:\/\/127\.0\.0\.1:\d+/)
     expect(stderr).toContain("warning: listening on non-loopback address 0.0.0.0 without authentication")
     expect(exitCode).toBe(0)
   })
@@ -421,9 +421,16 @@ describe("createDashboardFetch (HTTP seam)", () => {
     }
     await appendFile(active, bulk.join("\n") + "\n")
     const overflowRes = await handler(new Request(`http://127.0.0.1:8787/api/data?since=${encodeURIComponent(rotBody.cursor)}`))
-    const overflowBody = (await overflowRes.json()) as { mode: string; records: unknown[] }
+    const overflowBody = (await overflowRes.json()) as { mode: string; cursor: string; records: unknown[] }
     expect(overflowBody.mode).toBe("full")
     expect(overflowBody.records).toHaveLength(5007)
+
+    // Subsequent in-window append still serves mode: delta after overflow trimmed old entries
+    await appendFile(active, rec({ messageKey: "ses_a:after_overflow", input: 777, created: "2026-01-01T10:03:00.000+08:00" }) + "\n")
+    const afterRes = await handler(new Request(`http://127.0.0.1:8787/api/data?since=${encodeURIComponent(overflowBody.cursor)}`))
+    const afterBody = (await afterRes.json()) as { mode: string; records: Array<{ messageKey: string }> }
+    expect(afterBody.mode).toBe("delta")
+    expect(afterBody.records.map((r) => r.messageKey)).toEqual(["ses_a:after_overflow"])
   })
 })
 
@@ -945,6 +952,8 @@ describe("genHTML (static vs live refresh behavior)", () => {
     await Bun.sleep(10)
     expect(byId.get("btnRefresh")!.disabled).toBe(false)
     expect(byId.get("detailBody")!.innerHTML).toContain("m2")
+    expect(byId.get("filterDateFrom")!.value).toBe("2026-01-01")
+    expect(byId.get("filterDateTo")!.value).toBe("2026-01-02")
 
     // Switch interval 5000 -> 15000 clears old timer, and polling mode: full -> [] resets unpinned dates
     selAuto.value = "15000"
