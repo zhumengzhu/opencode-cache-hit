@@ -754,4 +754,40 @@ describe("genHTML (static vs live refresh behavior)", () => {
     expect(byId.get("filterDateTo")!.value).toBe("2026-01-03")
     expect(detailBody.innerHTML).toContain("m3")
   })
+
+  test("non-matching delta keeps #subtitle showing filtered counts rather than RAW_DATA totals", async () => {
+    const initial = [
+      JSON.parse(rec({ messageKey: "m1", rootSessionId: "ses_1", modelId: "m1", created: "2026-01-01T10:00:00.000+08:00" })),
+    ]
+    const html = genHTML(initial, DEFAULT_COST, { live: true, initialEtag: '"v1"', initialCursor: "1:1" })
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+    expect(scriptMatch).toBeTruthy()
+
+    const { document, byId } = makeFakeDom()
+    const fakeFetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (k: string) => (k.toLowerCase() === "etag" ? '"v2"' : null) },
+      json: async () => ({
+        mode: "delta",
+        cursor: "1:2",
+        records: [
+          JSON.parse(rec({ messageKey: "m2", rootSessionId: "ses_2", modelId: "m2", created: "2026-01-02T10:00:00.000+08:00" })),
+        ],
+        cost: DEFAULT_COST,
+        updatedAt: "2026-01-02T10:00:05.000Z",
+      }),
+    })
+
+    const runner = new Function("document", "fetch", "setInterval", "clearInterval", "setTimeout", "clearTimeout", scriptMatch![1])
+    runner(document, fakeFetch, () => 1, () => {}, () => 1, () => {})
+
+    byId.get("filterSession")!.value = "ses_1"
+    byId.get("filterSession")!.dispatch("change")
+    expect(byId.get("subtitle")!.textContent).toBe("1 records (filtered), 1 sessions, m1")
+
+    byId.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(byId.get("subtitle")!.textContent).toBe("1 records (filtered), 1 sessions, m1")
+  })
 })

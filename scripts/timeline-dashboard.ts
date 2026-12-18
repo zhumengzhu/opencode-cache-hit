@@ -31,9 +31,6 @@ import type { PluginConfig } from "../src/plugin-config.ts"
 import type { LlmCallRecord } from "../src/timeline/types.ts"
 import type { ProviderInfo } from "../src/types.ts"
 import { parseJsonc } from "../src/jsonc.ts"
-import { createDashboardFetch, startDashboardServer } from "./timeline-dashboard/serve.ts"
-
-export { createDashboardFetch, startDashboardServer }
 
 function parseProviderCost(c: Record<string, unknown>): ProviderInfo["models"][string]["cost"] {
   const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0)
@@ -344,7 +341,7 @@ export function parseRecordLines(
   return { skippedInvalid, skippedMalformed }
 }
 
-export async function loadRecords(paths: string[], options?: { quiet?: boolean }): Promise<LlmCallRecord[]> {
+export async function loadRecords(paths: string[]): Promise<LlmCallRecord[]> {
   const records: LlmCallRecord[] = []
   const indexByKey = new Map<string, number>()
   let skippedInvalid = 0
@@ -356,7 +353,7 @@ export async function loadRecords(paths: string[], options?: { quiet?: boolean }
     skippedInvalid += res.skippedInvalid
     skippedMalformed += res.skippedMalformed
   }
-  if (!options?.quiet && (skippedInvalid > 0 || skippedMalformed > 0)) {
+  if (skippedInvalid > 0 || skippedMalformed > 0) {
     console.error(
       `skipped ${skippedInvalid} invalid record(s) and ${skippedMalformed} unparseable line(s)`,
     )
@@ -766,51 +763,57 @@ function populateFilters(preserve) {
       setFullDateRange()
     } else {
       var dates = Array.from(dateSet).sort()
-      var newMin = dates[0]
-      var newMax = dates[dates.length - 1]
-      var fromEl = document.getElementById("filterDateFrom")
-      var toEl = document.getElementById("filterDateTo")
-      if (fromEl.value && fromEl.value !== autoMinDate) dateFromPinned = true
-      if (toEl.value && toEl.value !== autoMaxDate) dateToPinned = true
-      if (!dateFromPinned || !fromEl.value) {
-        fromEl.value = newMin
-        autoMinDate = newMin
-      }
-      if (!dateToPinned || !toEl.value) {
-        toEl.value = newMax
-        autoMaxDate = newMax
+      if (dates.length > 0) {
+        var newMin = dates[0]
+        var newMax = dates[dates.length - 1]
+        var fromEl = document.getElementById("filterDateFrom")
+        var toEl = document.getElementById("filterDateTo")
+        if (fromEl.value && fromEl.value !== autoMinDate) dateFromPinned = true
+        if (toEl.value && toEl.value !== autoMaxDate) dateToPinned = true
+        if (!dateFromPinned || !fromEl.value) {
+          fromEl.value = newMin
+          autoMinDate = newMin
+        }
+        if (!dateToPinned || !toEl.value) {
+          toEl.value = newMax
+          autoMaxDate = newMax
+        }
       }
     }
+  } else {
+    autoMinDate = ""
+    autoMaxDate = ""
+    if (!dateFromPinned) document.getElementById("filterDateFrom").value = ""
+    if (!dateToPinned) document.getElementById("filterDateTo").value = ""
   }
-  updateSubtitle(RAW_DATA)
 }
 
 function readFilters() {
   return {
-    df: document.getElementById("filterDateFrom").value,
-    dt: document.getElementById("filterDateTo").value,
-    sess: document.getElementById("filterSession").value,
-    sc: document.getElementById("filterScope").value,
-    prod: document.getElementById("filterProducer").value,
-    mdl: document.getElementById("filterModel").value,
-    q: document.getElementById("filterSearch").value.toLowerCase()
+    dateFrom: document.getElementById("filterDateFrom").value,
+    dateTo: document.getElementById("filterDateTo").value,
+    session: document.getElementById("filterSession").value,
+    scope: document.getElementById("filterScope").value,
+    producer: document.getElementById("filterProducer").value,
+    model: document.getElementById("filterModel").value,
+    query: document.getElementById("filterSearch").value.toLowerCase()
   }
 }
 
 function recordMatchesFilters(r, f) {
   var d = r.created.slice(0, 10)
-  if (f.df && d < f.df) return false
-  if (f.dt && d > f.dt) return false
-  if (f.sess !== "all" && r.rootSessionId !== f.sess) return false
-  if (f.sc !== "all" && r.scope !== f.sc) return false
-  if (f.prod !== "all" && (r.producer || "unknown") !== f.prod) return false
-  if (f.mdl !== "all" && r.modelId !== f.mdl) return false
-  if (f.q) {
+  if (f.dateFrom && d < f.dateFrom) return false
+  if (f.dateTo && d > f.dateTo) return false
+  if (f.session !== "all" && r.rootSessionId !== f.session) return false
+  if (f.scope !== "all" && r.scope !== f.scope) return false
+  if (f.producer !== "all" && (r.producer || "unknown") !== f.producer) return false
+  if (f.model !== "all" && r.modelId !== f.model) return false
+  if (f.query) {
     var mk = (r.messageKey || "").toLowerCase()
     var rs = (r.rootSessionId || "").toLowerCase()
     var sid = (r.sessionId || "").toLowerCase()
     var mid = (r.modelId || "").toLowerCase()
-    if (mk.indexOf(f.q) === -1 && rs.indexOf(f.q) === -1 && sid.indexOf(f.q) === -1 && mid.indexOf(f.q) === -1) return false
+    if (mk.indexOf(f.query) === -1 && rs.indexOf(f.query) === -1 && sid.indexOf(f.query) === -1 && mid.indexOf(f.query) === -1) return false
   }
   return true
 }
@@ -1259,6 +1262,7 @@ if (LIVE_MODE) {
           return
         }
       }
+      updateSubtitle(getFilteredData())
       return
     }
     RAW_DATA = incoming
@@ -1368,6 +1372,7 @@ export async function main(argv: string[]): Promise<void> {
     if (outputExplicit) {
       console.error("warning: -o/--output is ignored when --serve is active")
     }
+    const { startDashboardServer } = await import("./timeline-dashboard/serve.ts")
     let server: ReturnType<typeof startDashboardServer>
     try {
       server = startDashboardServer({ patterns, host, port })

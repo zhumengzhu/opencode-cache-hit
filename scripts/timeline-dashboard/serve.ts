@@ -61,16 +61,14 @@ type FileStatInfo = {
 }
 
 function statFiles(paths: string[]): FileStatInfo[] {
-  const out: FileStatInfo[] = []
-  for (const p of paths) {
+  return paths.map((p) => {
     try {
       const s = statSync(p)
-      out.push({ path: p, ino: Number(s.ino), size: s.size, mtimeMs: s.mtimeMs })
+      return { path: p, ino: Number(s.ino), size: s.size, mtimeMs: s.mtimeMs }
     } catch {
-      out.push({ path: p, ino: -1, size: -1, mtimeMs: -1 })
+      return { path: p, ino: -1, size: -1, mtimeMs: -1 }
     }
-  }
-  return out
+  })
 }
 
 function formatStatSig(stats: FileStatInfo[]): string {
@@ -83,13 +81,43 @@ function computeEtag(logSig: string, configSig: string): string {
   return `"${Bun.hash(`${logSig}||${configSig}`).toString(16)}"`
 }
 
+type RecordSet = {
+  records: LlmCallRecord[]
+  indexByKey: Map<string, number>
+  merge: (record: LlmCallRecord) => "inserted" | "updated" | "ignored"
+  resort: () => void
+  clear: () => void
+}
+
+function createRecordSet(): RecordSet {
+  const set: RecordSet = {
+    records: [],
+    indexByKey: new Map(),
+    merge(record) {
+      return mergeRecordInto(set.records, set.indexByKey, record)
+    },
+    resort() {
+      set.records.sort((a, b) => sortKey(a) - sortKey(b))
+      set.indexByKey = new Map()
+      for (let i = 0; i < set.records.length; i++) {
+        const key = typeof set.records[i].messageKey === "string" ? set.records[i].messageKey : ""
+        if (key) set.indexByKey.set(key, i)
+      }
+    },
+    clear() {
+      set.records = []
+      set.indexByKey = new Map()
+    },
+  }
+  return set
+}
+
 type FileCacheEntry = {
   ino: number
   size: number
   mtimeMs: number
   parsedBytes: number
-  records: LlmCallRecord[]
-  indexByKey: Map<string, number>
+  data: RecordSet
 }
 
 type DeltaEntry = {
@@ -105,6 +133,14 @@ type Snapshot = {
   updatedAt: string
 }
 
+type ConfigSnapshot = {
+  configSig: string
+  changed: boolean
+  pluginConfig: PluginConfig
+  providers: ProviderInfo[]
+  cost: CostDisplayEmbed
+}
+
 async function readIncrementalRange(
   path: string,
   startBytes: number,
@@ -113,12 +149,11 @@ async function readIncrementalRange(
   if (totalSize <= startBytes) return { newRecords: [], parsedBytes: startBytes }
   const buf = new Uint8Array(await Bun.file(path).slice(startBytes, totalSize).arrayBuffer())
   const lastNl = buf.lastIndexOf(0x0a)
-  const newRecords: LlmCallRecord[] = []
-  const localIndex = new Map<string, number>()
+  const local = createRecordSet()
 
   if (lastNl >= 0) {
     const completeText = Buffer.from(buf.subarray(0, lastNl + 1)).toString("utf8")
-    parseRecordLines(completeText, newRecords, localIndex)
+    parseRecordLines(completeText, local.records, local.indexByKey)
   }
 
   let consumedBytes = lastNl >= 0 ? lastNl + 1 : 0
@@ -131,7 +166,7 @@ async function readIncrementalRange(
       } else {
         const parsed: unknown = JSON.parse(tailText)
         if (isValidRecord(parsed)) {
-          mergeRecordInto(newRecords, localIndex, parsed)
+          local.merge(parsed)
           consumedBytes = buf.length
         }
       }
@@ -139,7 +174,7 @@ async function readIncrementalRange(
       // Incomplete trailing JSON/UTF-8 flush: defer until the rest of the line arrives.
     }
   }
-  return { newRecords, parsedBytes: startBytes + consumedBytes }
+  return { newRecords: local.records, parsedBytes: startBytes + consumedBytes }
 }
 
 function parseSinceCursor(since: string | null): { gen: number; seq: number } | null {
@@ -149,20 +184,61 @@ function parseSinceCursor(since: string | null): { gen: number; seq: number } | 
   return { gen: Number(m[1]), seq: Number(m[2]) }
 }
 
-export function createDashboardFetch(options: {
-  patterns: string[]
-  host?: string
-}): (req: Request) => Promise<Response> {
-  const enforceLoopbackHost = isLoopbackHost(options.host ?? "127.0.0.1")
+async function syncFileCacheEntry(
+  path: string,
+  stat: FileStatInfo | undefined,
+  fileCache: Map<string, FileCacheEntry>,
+  cfg: ConfigSnapshot,
+  injectNewCosts: boolean,
+): Promise<LlmCallRecord[]> {
+  if (!stat || stat.size < 0) {
+    fileCache.delete(path)
+    return []
+  }
+  const prev = fileCache.get(path)
+  if (prev && prev.ino === stat.ino && prev.size === stat.size && prev.mtimeMs === stat.mtimeMs) {
+    return []
+  }
+  if (!prev || prev.ino !== stat.ino || stat.size < prev.parsedBytes) {
+    const { newRecords, parsedBytes } = await readIncrementalRange(path, 0, stat.size)
+    if (injectNewCosts) {
+      injectDynamicCosts(newRecords, cfg.providers, cfg.pluginConfig.dynamicPricing)
+    }
+    const data = createRecordSet()
+    for (const r of newRecords) data.merge(r)
+    fileCache.set(path, {
+      ino: stat.ino,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      parsedBytes,
+      data,
+    })
+    return data.records
+  }
+  if (stat.size > prev.parsedBytes) {
+    const { newRecords, parsedBytes } = await readIncrementalRange(path, prev.parsedBytes, stat.size)
+    if (injectNewCosts) {
+      injectDynamicCosts(newRecords, cfg.providers, cfg.pluginConfig.dynamicPricing)
+    }
+    for (const r of newRecords) prev.data.merge(r)
+    prev.size = stat.size
+    prev.mtimeMs = stat.mtimeMs
+    prev.parsedBytes = parsedBytes
+    return newRecords
+  }
+  prev.size = stat.size
+  prev.mtimeMs = stat.mtimeMs
+  return []
+}
 
+function createSnapshotStore(patterns: string[]) {
   let lastConfigSig = ""
   let cachedPluginConfig: PluginConfig | null = null
   let cachedProviders: ProviderInfo[] = []
   let cachedCost: CostDisplayEmbed | null = null
 
   const fileCache = new Map<string, FileCacheEntry>()
-  let allRecords: LlmCallRecord[] = []
-  let globalIndexByKey = new Map<string, number>()
+  const globalSet = createRecordSet()
   let generation = 1
   let seq = 0
   let deltaLog: DeltaEntry[] = []
@@ -171,13 +247,7 @@ export function createDashboardFetch(options: {
   let lastStatSig = ""
   let inFlight: Promise<Snapshot> | null = null
 
-  function ensureConfigCache(): {
-    configSig: string
-    changed: boolean
-    pluginConfig: PluginConfig
-    providers: ProviderInfo[]
-    cost: CostDisplayEmbed
-  } {
+  function ensureConfigCache(): ConfigSnapshot {
     const configSig = formatStatSig(statFiles(configWatchPaths()))
     const changed = configSig !== lastConfigSig || !cachedPluginConfig || !cachedCost
     if (changed) {
@@ -195,51 +265,37 @@ export function createDashboardFetch(options: {
     }
   }
 
-  function rebuildGlobalRecords(paths: string[], recomputeAllCosts: boolean, cfg: { providers: ProviderInfo[]; pluginConfig: PluginConfig }): void {
-    allRecords = []
-    globalIndexByKey = new Map()
+  function rebuildGlobalRecords(paths: string[], recomputeAllCosts: boolean, cfg: ConfigSnapshot): void {
+    globalSet.clear()
     for (const p of paths) {
       const entry = fileCache.get(p)
       if (!entry) continue
       if (recomputeAllCosts) {
-        for (const r of entry.records) {
+        for (const r of entry.data.records) {
           delete r.dynCost
         }
-        injectDynamicCosts(entry.records, cfg.providers, cfg.pluginConfig.dynamicPricing)
+        injectDynamicCosts(entry.data.records, cfg.providers, cfg.pluginConfig.dynamicPricing)
       }
-      for (const r of entry.records) {
-        mergeRecordInto(allRecords, globalIndexByKey, r)
+      for (const r of entry.data.records) {
+        globalSet.merge(r)
       }
     }
-    allRecords.sort((a, b) => sortKey(a) - sortKey(b))
-    globalIndexByKey = new Map()
-    for (let i = 0; i < allRecords.length; i++) {
-      const key = typeof allRecords[i].messageKey === "string" ? allRecords[i].messageKey : ""
-      if (key) globalIndexByKey.set(key, i)
-    }
+    globalSet.resort()
   }
 
   function mergeIncrementalRecords(records: LlmCallRecord[]): void {
     let needsResort = false
     for (const r of records) {
-      const prevTailKey = allRecords.length > 0 ? sortKey(allRecords[allRecords.length - 1]) : -Infinity
-      const status = mergeRecordInto(allRecords, globalIndexByKey, r)
+      const prevTailKey =
+        globalSet.records.length > 0 ? sortKey(globalSet.records[globalSet.records.length - 1]) : -Infinity
+      const status = globalSet.merge(r)
       if (status === "ignored") continue
       deltaLog.push({ seq: ++seq, record: r })
-      if (status === "updated") {
-        needsResort = true
-      } else if (sortKey(r) < prevTailKey) {
+      if (status === "updated" || sortKey(r) < prevTailKey) {
         needsResort = true
       }
     }
-    if (needsResort) {
-      allRecords.sort((a, b) => sortKey(a) - sortKey(b))
-      globalIndexByKey = new Map()
-      for (let i = 0; i < allRecords.length; i++) {
-        const key = typeof allRecords[i].messageKey === "string" ? allRecords[i].messageKey : ""
-        if (key) globalIndexByKey.set(key, i)
-      }
-    }
+    if (needsResort) globalSet.resort()
     if (deltaLog.length > MAX_DELTA_LOG) {
       deltaLog.splice(0, deltaLog.length - MAX_DELTA_LOG)
     }
@@ -254,7 +310,7 @@ export function createDashboardFetch(options: {
       .join("|")
   }
 
-  async function refreshSnapshot(paths: string[], preStats: FileStatInfo[], preStatSig: string): Promise<Snapshot> {
+  async function loadSnapshot(paths: string[], preStats: FileStatInfo[], preStatSig: string): Promise<Snapshot> {
     const cfg = ensureConfigCache()
     const pathSet = new Set(paths)
     const statByPath = new Map(preStats.map((s) => [s.path, s]))
@@ -264,109 +320,38 @@ export function createDashboardFetch(options: {
       if (!pathSet.has(tracked)) removed = true
     }
 
-    let truncatedOrRotated = false
-    for (const s of preStats) {
-      if (s.size < 0) continue
+    const truncatedOrRotated = preStats.some((s) => {
+      if (s.size < 0) return false
       const prev = fileCache.get(s.path)
-      if (prev && (prev.ino !== s.ino || s.size < prev.parsedBytes)) {
-        truncatedOrRotated = true
-        break
-      }
-    }
+      return Boolean(prev && (prev.ino !== s.ino || s.size < prev.parsedBytes))
+    })
 
     const fullRebuild = !cachedSnapshot || cfg.changed || removed || truncatedOrRotated
-    if (fullRebuild) {
-      if (cachedSnapshot) {
-        generation++
-        seq = 0
-        deltaLog = []
-      }
-      for (const tracked of [...fileCache.keys()]) {
-        if (!pathSet.has(tracked)) fileCache.delete(tracked)
-      }
-      for (const p of paths) {
-        const s = statByPath.get(p)
-        if (!s || s.size < 0) {
-          fileCache.delete(p)
-          continue
-        }
-        const prev = fileCache.get(p)
-        if (!prev || prev.ino !== s.ino || s.size < prev.parsedBytes) {
-          const { newRecords, parsedBytes } = await readIncrementalRange(p, 0, s.size)
-          if (!cfg.changed) {
-            injectDynamicCosts(newRecords, cfg.providers, cfg.pluginConfig.dynamicPricing)
-          }
-          const entry: FileCacheEntry = {
-            ino: s.ino,
-            size: s.size,
-            mtimeMs: s.mtimeMs,
-            parsedBytes,
-            records: [],
-            indexByKey: new Map(),
-          }
-          for (const r of newRecords) mergeRecordInto(entry.records, entry.indexByKey, r)
-          fileCache.set(p, entry)
-        } else if (s.size > prev.parsedBytes) {
-          const { newRecords, parsedBytes } = await readIncrementalRange(p, prev.parsedBytes, s.size)
-          if (!cfg.changed) {
-            injectDynamicCosts(newRecords, cfg.providers, cfg.pluginConfig.dynamicPricing)
-          }
-          for (const r of newRecords) mergeRecordInto(prev.records, prev.indexByKey, r)
-          prev.size = s.size
-          prev.mtimeMs = s.mtimeMs
-          prev.parsedBytes = parsedBytes
-        } else {
-          prev.size = s.size
-          prev.mtimeMs = s.mtimeMs
-        }
-      }
-      rebuildGlobalRecords(paths, cfg.changed, cfg)
-    } else {
-      const appendedAcrossFiles: LlmCallRecord[] = []
-      for (const p of paths) {
-        const s = statByPath.get(p)
-        if (!s || s.size < 0) continue
-        const prev = fileCache.get(p)
-        if (prev && prev.ino === s.ino && prev.size === s.size && prev.mtimeMs === s.mtimeMs) {
-          continue
-        }
-        if (!prev) {
-          const { newRecords, parsedBytes } = await readIncrementalRange(p, 0, s.size)
-          injectDynamicCosts(newRecords, cfg.providers, cfg.pluginConfig.dynamicPricing)
-          const entry: FileCacheEntry = {
-            ino: s.ino,
-            size: s.size,
-            mtimeMs: s.mtimeMs,
-            parsedBytes,
-            records: [],
-            indexByKey: new Map(),
-          }
-          for (const r of newRecords) mergeRecordInto(entry.records, entry.indexByKey, r)
-          fileCache.set(p, entry)
-          appendedAcrossFiles.push(...entry.records)
-        } else if (s.size > prev.parsedBytes) {
-          const { newRecords, parsedBytes } = await readIncrementalRange(p, prev.parsedBytes, s.size)
-          injectDynamicCosts(newRecords, cfg.providers, cfg.pluginConfig.dynamicPricing)
-          for (const r of newRecords) mergeRecordInto(prev.records, prev.indexByKey, r)
-          prev.size = s.size
-          prev.mtimeMs = s.mtimeMs
-          prev.parsedBytes = parsedBytes
-          appendedAcrossFiles.push(...newRecords)
-        } else {
-          prev.size = s.size
-          prev.mtimeMs = s.mtimeMs
-        }
-      }
-      if (appendedAcrossFiles.length > 0) {
-        mergeIncrementalRecords(appendedAcrossFiles)
-      }
+    if (fullRebuild && cachedSnapshot) {
+      generation++
+      seq = 0
+      deltaLog = []
+    }
+    for (const tracked of [...fileCache.keys()]) {
+      if (!pathSet.has(tracked)) fileCache.delete(tracked)
     }
 
-    const etag = computeEtag(parsedLogSig(paths), cfg.configSig)
+    const changedAcrossFiles: LlmCallRecord[] = []
+    for (const p of paths) {
+      const added = await syncFileCacheEntry(p, statByPath.get(p), fileCache, cfg, !cfg.changed)
+      if (!fullRebuild && added.length > 0) changedAcrossFiles.push(...added)
+    }
+
+    if (fullRebuild) {
+      rebuildGlobalRecords(paths, cfg.changed, cfg)
+    } else if (changedAcrossFiles.length > 0) {
+      mergeIncrementalRecords(changedAcrossFiles)
+    }
+
     const snapshot: Snapshot = {
-      etag,
+      etag: computeEtag(parsedLogSig(paths), cfg.configSig),
       cursor: `${generation}:${seq}`,
-      records: allRecords,
+      records: globalSet.records,
       cost: cfg.cost,
       updatedAt: new Date().toISOString(),
     }
@@ -378,14 +363,14 @@ export function createDashboardFetch(options: {
   async function getSnapshot(): Promise<Snapshot> {
     if (inFlight) return inFlight
     inFlight = (async () => {
-      const paths = await resolveInputPaths(options.patterns)
+      const paths = await resolveInputPaths(patterns)
       const preStats = statFiles(paths)
       const preConfigSig = formatStatSig(statFiles(configWatchPaths()))
       const preStatSig = `${formatStatSig(preStats)}||${preConfigSig}`
       if (cachedSnapshot && preStatSig === lastStatSig) {
         return cachedSnapshot
       }
-      return refreshSnapshot(paths, preStats, preStatSig)
+      return loadSnapshot(paths, preStats, preStatSig)
     })().finally(() => {
       inFlight = null
     })
@@ -395,32 +380,32 @@ export function createDashboardFetch(options: {
   function deltaRecordsSince(sinceParam: string | null): { mode: "full" | "delta"; records: LlmCallRecord[] } {
     const parsed = parseSinceCursor(sinceParam)
     if (!parsed || parsed.gen !== generation) {
-      return { mode: "full", records: allRecords }
+      return { mode: "full", records: globalSet.records }
     }
     if (parsed.seq === seq) {
       return { mode: "delta", records: [] }
     }
     const minAvailable = deltaLog.length > 0 ? deltaLog[0].seq - 1 : seq
     if (parsed.seq > seq || parsed.seq < minAvailable) {
-      return { mode: "full", records: allRecords }
+      return { mode: "full", records: globalSet.records }
     }
-    const deduped: LlmCallRecord[] = []
-    const idxByKey = new Map<string, number>()
+    const deduped = createRecordSet()
     for (const entry of deltaLog) {
       if (entry.seq <= parsed.seq) continue
-      const key = typeof entry.record.messageKey === "string" ? entry.record.messageKey : ""
-      if (key) {
-        const prev = idxByKey.get(key)
-        if (prev !== undefined) {
-          deduped[prev] = entry.record
-          continue
-        }
-        idxByKey.set(key, deduped.length)
-      }
-      deduped.push(entry.record)
+      deduped.merge(entry.record)
     }
-    return { mode: "delta", records: deduped }
+    return { mode: "delta", records: deduped.records }
   }
+
+  return { getSnapshot, deltaRecordsSince }
+}
+
+export function createDashboardFetch(options: {
+  patterns: string[]
+  host?: string
+}): (req: Request) => Promise<Response> {
+  const enforceLoopbackHost = isLoopbackHost(options.host ?? "127.0.0.1")
+  const store = createSnapshotStore(options.patterns)
 
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url)
@@ -437,7 +422,7 @@ export function createDashboardFetch(options: {
       return new Response(null, { status: 204 })
     }
     if (url.pathname === "/" || url.pathname === "/index.html") {
-      const { etag, cursor, records, cost } = await getSnapshot()
+      const { etag, cursor, records, cost } = await store.getSnapshot()
       const html = genHTML(records, cost, { live: true, initialEtag: etag, initialCursor: cursor })
       return new Response(html, {
         status: 200,
@@ -449,7 +434,7 @@ export function createDashboardFetch(options: {
       })
     }
     if (url.pathname === "/api/data") {
-      const snapshot = await getSnapshot()
+      const snapshot = await store.getSnapshot()
       if (req.headers.get("if-none-match") === snapshot.etag) {
         return new Response(null, {
           status: 304,
@@ -459,7 +444,7 @@ export function createDashboardFetch(options: {
           },
         })
       }
-      const { mode, records } = deltaRecordsSince(url.searchParams.get("since"))
+      const { mode, records } = store.deltaRecordsSince(url.searchParams.get("since"))
       return new Response(
         JSON.stringify({
           mode,
