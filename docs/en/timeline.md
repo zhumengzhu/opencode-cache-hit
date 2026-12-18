@@ -102,9 +102,9 @@ Other tools: `tool` name only; no `summary`.
 
 Only tools that reached `completed` or `error` are included; still-running tools are excluded. If the `running` event was missed, `state.time.start` on the terminal event is used as the start time. If no valid start time can be determined, that tool is omitted from `toolDurations` (no bogus duration).
 
-**In-memory tracker (`toolTiming`)**
+**In-memory trackers (`toolTiming` & `firstPartTime`)**
 
-`src/tool-timing.ts` keeps a `Map<messageID, ToolTimingEntry[]>` for the current main session. Entries are **not** evicted after JSONL write (same pattern as `firstPartTime`). Memory grows with assistant turns × tools per turn — typically KB to low MB for very long sessions, not a GC leak. Cleared on main session switch (`toolTiming.reset()` in `sidebar-host`) or plugin dispose. v1 does not cap or prune within a session.
+`src/tool-timing.ts` keeps a `Map<messageID, ToolTimingEntry[]>` for the current main session (capped at 200 messages with FIFO eviction; cleared on main session switch via `toolTiming.reset()` in `sidebar-host` or on plugin dispose). By contrast, `firstPartTime` (`src/first-part-time.ts`) is retained across main-session switches for the plugin's lifetime with a global 500-entry FIFO cap across all visited sessions. Once a `firstPartTime` entry is evicted, `generationDurationMs` (`src/message-timing.ts`) silently falls back to `completed - created` (folding TTFT into the speed denominator) and sidebar TTFT renders `—`.
 
 **`ttftMs` null handling**
 
@@ -276,7 +276,7 @@ New filename after midnight; previous days remain until cleanup runs.
 ### Collection
 
 - `message` event carries the full `Message` object. The collector subscribes directly — no polling, no write-side dedup (duplicate `messageKey` lines are collapsed on read; see § Write pipeline).
-- Switching main session: `resetForRootChange()` clears collector memory; `firstPartTime` and `toolTiming` trackers reset in `sidebar-host`; events for the new session arrive naturally. **`timeline` config** (including `enabled`, `toolSummary`, `dir`) is re-read from `cache-hit.json` on main session switch — same as `display` / `cacheTTL` / `dynamicPricing` / `cost`; edits mid-session without switching sessions require a plugin reload.
+- Switching main session: `resetForRootChange()` clears collector memory; `toolTiming` resets in `sidebar-host`, while `firstPartTime` is retained across session switches for the plugin's lifetime (global 500-entry FIFO cap across all visited sessions — once evicted, `generationDurationMs` falls back to `completed - created` and sidebar TTFT renders `—`); events for the new session arrive naturally. **`timeline` config** (including `enabled`, `toolSummary`, `dir`) is re-read from `cache-hit.json` on main session switch — same as `display` / `cacheTTL` / `dynamicPricing` / `cost`; edits mid-session without switching sessions require a plugin reload.
 - Restarts are safe: messages before startup were already written to JSONL in the previous session. No replay, no scan.
 
 ## Runtime wiring

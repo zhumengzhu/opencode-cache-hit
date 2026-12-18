@@ -2,33 +2,68 @@
 
 export const STREAM_PART_TYPES = new Set(["text", "reasoning", "tool"])
 
+export type FirstPartSource = "sdk" | "tui"
+
+type FirstPartEntry = {
+  time: number
+  source: FirstPartSource
+}
+
 export type FirstPartTimeTracker = {
   handlePart: (
     messageID: string,
     partType: string,
     startTime: number,
-    source?: "sdk" | "tui",
+    source?: FirstPartSource,
   ) => boolean
-  getSource: (messageID: string) => "sdk" | "tui" | undefined
+  getSource: (messageID: string) => FirstPartSource | undefined
+  /** Live read-only view of messageID -> first-part timestamp (ms), backed by the tracker's single Map. */
   get: () => ReadonlyMap<string, number>
-  reset: () => void
   dispose: () => void
 }
 
+/**
+ * Global FIFO cap across all visited sessions over the plugin's lifetime.
+ *
+ * Retained across main-session switches (not partitioned per session, because
+ * `part` / `delta` events only carry `messageID`) so switching A -> B -> A keeps
+ * TTFT and generation-speed denominators intact. Once an entry is evicted,
+ * `get().get(id)` / `getSource(id)` return `undefined`, `generationDurationMs`
+ * falls back to `completed - created` (folding TTFT into the speed denominator),
+ * and sidebar TTFT renders `"—"`.
+ */
 const DEFAULT_MAX_ENTRIES = 500
 
 export function createFirstPartTimeTracker(opts?: { maxEntries?: number }): FirstPartTimeTracker {
   let disposed = false
   const maxEntries = opts?.maxEntries ?? DEFAULT_MAX_ENTRIES
-  const firstPartTime = new Map<string, number>()
-  const firstPartSource = new Map<string, "sdk" | "tui">()
+  const entries = new Map<string, FirstPartEntry>()
+
+  function* mapValues<T>(pick: (key: string, entry: FirstPartEntry) => T): MapIterator<T> {
+    for (const [key, entry] of entries) yield pick(key, entry)
+    return undefined
+  }
+
+  const timeView: ReadonlyMap<string, number> = {
+    get size() {
+      return entries.size
+    },
+    has: (messageID) => entries.has(messageID),
+    get: (messageID) => entries.get(messageID)?.time,
+    forEach: (cb, thisArg) => {
+      entries.forEach((entry, key) => cb.call(thisArg, entry.time, key, timeView))
+    },
+    entries: () => mapValues((key, entry) => [key, entry.time]),
+    keys: () => entries.keys(),
+    values: () => mapValues((_key, entry) => entry.time),
+    [Symbol.iterator]: () => timeView.entries(),
+  }
 
   const evictIfNeeded = () => {
-    while (firstPartTime.size > maxEntries) {
-      const oldest = firstPartTime.keys().next().value
+    while (entries.size > maxEntries) {
+      const oldest = entries.keys().next().value
       if (oldest === undefined) return
-      firstPartTime.delete(oldest)
-      firstPartSource.delete(oldest)
+      entries.delete(oldest)
     }
   }
 
@@ -36,43 +71,31 @@ export function createFirstPartTimeTracker(opts?: { maxEntries?: number }): Firs
     messageID: string,
     partType: string,
     startTime: number,
-    source: "sdk" | "tui" = "sdk",
+    source: FirstPartSource = "sdk",
   ): boolean => {
     if (disposed || !messageID || !STREAM_PART_TYPES.has(partType)) return false
 
-    const existing = firstPartTime.get(messageID)
-    const existingSource = firstPartSource.get(messageID)
-
-    if (existing !== undefined && existingSource === "sdk") return false
-
-    if (existing !== undefined && existingSource === "tui" && source === "sdk") {
-      firstPartTime.set(messageID, startTime)
-      firstPartSource.set(messageID, source)
-      return true
+    const existing = entries.get(messageID)
+    if (existing) {
+      if (existing.source === "tui" && source === "sdk") {
+        entries.set(messageID, { time: startTime, source })
+        return true
+      }
+      return false
     }
 
-    if (existing === undefined) {
-      firstPartTime.set(messageID, startTime)
-      firstPartSource.set(messageID, source)
-      evictIfNeeded()
-      return true
-    }
-
-    return false
+    entries.set(messageID, { time: startTime, source })
+    evictIfNeeded()
+    return true
   }
 
   return {
     handlePart,
-    getSource: (messageID) => firstPartSource.get(messageID),
-    get: () => firstPartTime,
-    reset: () => {
-      firstPartTime.clear()
-      firstPartSource.clear()
-    },
+    getSource: (messageID) => entries.get(messageID)?.source,
+    get: () => timeView,
     dispose: () => {
       disposed = true
-      firstPartTime.clear()
-      firstPartSource.clear()
+      entries.clear()
     },
   }
 }
