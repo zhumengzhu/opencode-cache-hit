@@ -177,11 +177,11 @@ async function readIncrementalRange(
   return { newRecords: local.records, parsedBytes: startBytes + consumedBytes }
 }
 
-function parseSinceCursor(since: string | null): { gen: number; seq: number } | null {
+function parseSinceCursor(since: string | null): { instanceId: string; gen: number; seq: number } | null {
   if (!since) return null
-  const m = /^(\d+):(\d+)$/.exec(since)
+  const m = /^([^:]+):(\d+):(\d+)$/.exec(since)
   if (!m) return null
-  return { gen: Number(m[1]), seq: Number(m[2]) }
+  return { instanceId: m[1], gen: Number(m[2]), seq: Number(m[3]) }
 }
 
 async function syncFileCacheEntry(
@@ -239,6 +239,7 @@ function createSnapshotStore(patterns: string[]) {
 
   const fileCache = new Map<string, FileCacheEntry>()
   const globalSet = createRecordSet()
+  const instanceId = crypto.randomUUID()
   let generation = 1
   let seq = 0
   let deltaLog: DeltaEntry[] = []
@@ -350,7 +351,7 @@ function createSnapshotStore(patterns: string[]) {
 
     const snapshot: Snapshot = {
       etag: computeEtag(parsedLogSig(paths), cfg.configSig),
-      cursor: `${generation}:${seq}`,
+      cursor: `${instanceId}:${generation}:${seq}`,
       records: globalSet.records,
       cost: cfg.cost,
       updatedAt: new Date().toISOString(),
@@ -379,7 +380,7 @@ function createSnapshotStore(patterns: string[]) {
 
   function deltaRecordsSince(sinceParam: string | null): { mode: "full" | "delta"; records: LlmCallRecord[] } {
     const parsed = parseSinceCursor(sinceParam)
-    if (!parsed || parsed.gen !== generation) {
+    if (!parsed || parsed.instanceId !== instanceId || parsed.gen !== generation) {
       return { mode: "full", records: globalSet.records }
     }
     if (parsed.seq === seq) {

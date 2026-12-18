@@ -295,7 +295,7 @@ describe("createDashboardFetch (HTTP seam)", () => {
     const initialEtag = JSON.parse(etagMatch![1]) as string
     const initialCursor = JSON.parse(cursorMatch![1]) as string
     expect(initialEtag).toBeTruthy()
-    expect(initialCursor).toMatch(/^\d+:\d+$/)
+    expect(initialCursor).toMatch(/^[^:]+:\d+:\d+$/)
 
     // First auto tick using embedded ETag + cursor gets 304 immediately
     const res304 = await handler(
@@ -431,6 +431,52 @@ describe("createDashboardFetch (HTTP seam)", () => {
     const afterBody = (await afterRes.json()) as { mode: string; records: Array<{ messageKey: string }> }
     expect(afterBody.mode).toBe("delta")
     expect(afterBody.records.map((r) => r.messageKey)).toEqual(["ses_a:after_overflow"])
+  })
+
+  test("falls back to mode: full after server restart even when generation and seq reset to 1:0", async () => {
+    const dir = await tempDir()
+    const file = join(dir, "timeline-2026-01-01.jsonl")
+    await writeFile(
+      file,
+      [
+        rec({ messageKey: "ses_a:m1", input: 100 }),
+        rec({ messageKey: "ses_a:m2", input: 200, created: "2026-01-01T10:01:00.000+08:00" }),
+      ].join("\n") + "\n",
+    )
+
+    const handler1 = createDashboardFetch({ patterns: [join(dir, "*.jsonl")] })
+    const res1 = await handler1(new Request("http://127.0.0.1:8787/api/data"))
+    const etag1 = res1.headers.get("etag")!
+    const body1 = (await res1.json()) as { mode: string; cursor: string; records: Array<{ messageKey: string }> }
+    expect(body1.mode).toBe("full")
+    expect(body1.records).toHaveLength(2)
+
+    // New records written while server is restarted (new createDashboardFetch instance starts at gen=1, seq=0)
+    await appendFile(
+      file,
+      [
+        rec({ messageKey: "ses_a:m3", input: 300, created: "2026-01-01T10:02:00.000+08:00" }),
+        rec({ messageKey: "ses_a:m4", input: 400, created: "2026-01-01T10:03:00.000+08:00" }),
+        rec({ messageKey: "ses_a:m5", input: 500, created: "2026-01-01T10:04:00.000+08:00" }),
+      ].join("\n") + "\n",
+    )
+    const handler2 = createDashboardFetch({ patterns: [join(dir, "*.jsonl")] })
+    const res2 = await handler2(
+      new Request(`http://127.0.0.1:8787/api/data?since=${encodeURIComponent(body1.cursor)}`, {
+        headers: { "If-None-Match": etag1 },
+      }),
+    )
+    expect(res2.status).toBe(200)
+    const body2 = (await res2.json()) as { mode: string; cursor: string; records: Array<{ messageKey: string }> }
+    expect(body2.mode).toBe("full")
+    expect(body2.records.map((r) => r.messageKey)).toEqual([
+      "ses_a:m1",
+      "ses_a:m2",
+      "ses_a:m3",
+      "ses_a:m4",
+      "ses_a:m5",
+    ])
+    expect(body2.cursor).not.toBe(body1.cursor)
   })
 })
 
@@ -973,5 +1019,158 @@ describe("genHTML (static vs live refresh behavior)", () => {
     selAuto.dispatch("change")
     expect(cleared).toEqual([1, 2])
     expect(intervals.size).toBe(0)
+  })
+
+  test("downsamples charts to at most 500 points on large histories while preserving 1:1 points when filtered", async () => {
+    const initial: unknown[] = []
+    for (let i = 0; i < 1197; i++) {
+      const mm = String(Math.floor(i / 60)).padStart(2, "0")
+      const ss = String(i % 60).padStart(2, "0")
+      initial.push(
+        JSON.parse(
+          rec({
+            messageKey: `big_${i}`,
+            rootSessionId: "ses_big",
+            input: 10,
+            output: 5,
+            cacheRead: 80,
+            cacheWrite: 5,
+            hitPercent: 80,
+            cost: 0.01,
+            durationMs: 1000,
+            created: `2026-01-01T10:${mm}:${ss}.000+08:00`,
+          }),
+        ),
+      )
+    }
+    for (let i = 0; i < 3; i++) {
+      initial.push(
+        JSON.parse(
+          rec({
+            messageKey: `small_${i}`,
+            rootSessionId: "ses_small",
+            input: 20,
+            output: 10,
+            cacheRead: 70,
+            cacheWrite: 0,
+            hitPercent: 70,
+            cost: 0.02,
+            durationMs: 500,
+            created: `2026-01-01T11:00:0${i}.000+08:00`,
+          }),
+        ),
+      )
+    }
+
+    const html = genHTML(initial as never, DEFAULT_COST, { live: true, initialEtag: '"v1"', initialCursor: "inst1:1:0" })
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+    expect(scriptMatch).toBeTruthy()
+
+    const { document, byId } = makeFakeDom({ withCanvas: true })
+    const charts: Array<{ data: { labels: string[]; datasets: Array<{ data: Array<number | null> }> } }> = []
+    class FakeChart {
+      data: { labels: string[]; datasets: Array<{ data: Array<number | null> }> }
+      options: unknown
+      constructor(_ctx: unknown, cfg: { data: { labels: string[]; datasets: Array<{ data: Array<number | null> }> }; options: unknown }) {
+        this.data = cfg.data
+        this.options = cfg.options
+        charts.push(this)
+      }
+      update() {}
+      destroy() {}
+    }
+
+    const fakeFetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (k: string) => (k.toLowerCase() === "etag" ? '"v2"' : null) },
+      json: async () => ({
+        mode: "delta",
+        cursor: "inst1:1:1",
+        records: [
+          JSON.parse(
+            rec({
+              messageKey: "big_delta",
+              rootSessionId: "ses_big",
+              input: 100,
+              output: 50,
+              cacheRead: 200,
+              cacheWrite: 25,
+              hitPercent: 60,
+              cost: 0.05,
+              durationMs: 1000,
+              created: "2026-01-01T12:00:00.000+08:00",
+            }),
+          ),
+        ],
+        cost: DEFAULT_COST,
+        updatedAt: "2026-01-01T12:00:05.000Z",
+      }),
+    })
+
+    const runner = new Function("document", "fetch", "Chart", "setInterval", "clearInterval", "setTimeout", "clearTimeout", scriptMatch![1])
+    runner(document, fakeFetch, FakeChart, () => 1, () => {}, () => 1, () => {})
+
+    expect(charts).toHaveLength(3)
+    const [tokChart, hitCostChart, durChart] = charts
+    expect(tokChart.data.labels.length).toBeLessThanOrEqual(500)
+    expect(hitCostChart.data.labels.length).toBe(tokChart.data.labels.length)
+    expect(durChart.data.labels.length).toBe(tokChart.data.labels.length)
+
+    // Per-call bucket averages keep scale consistent (no 2x sawtooth across unequal-count buckets)
+    expect(Math.min(...tokChart.data.datasets[0].data.map((v) => v ?? 0))).toBeGreaterThanOrEqual(10)
+    expect(Math.max(...tokChart.data.datasets[0].data.map((v) => v ?? 0))).toBeLessThanOrEqual(20)
+    expect(Math.max(...hitCostChart.data.datasets[1].data.map((v) => v ?? 0))).toBeCloseTo(0.02 * DEFAULT_COST.rate, 5)
+    expect(Math.max(...durChart.data.datasets[0].data.map((v) => v ?? 0))).toBeLessThanOrEqual(1000)
+
+    // Matching live delta stays capped at <= 500 points while reflecting the new record in the tail bucket
+    byId.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(tokChart.data.labels.length).toBeLessThanOrEqual(500)
+    expect(tokChart.data.datasets[0].data[tokChart.data.datasets[0].data.length - 1]).toBeGreaterThan(20)
+
+    // Filtering down to ses_small (3 calls) switches cleanly back to 1:1 per-call points
+    byId.get("filterSession")!.value = "ses_small"
+    byId.get("filterSession")!.dispatch("change")
+    expect(tokChart.data.labels).toHaveLength(3)
+    expect(durChart.data.datasets[0].data).toEqual([500, 500, 500])
+
+    // Explicit 750-record non-multiple check: unequal bucket sizes (1 vs 2) produce zero sawtooth
+    const uniform750 = Array.from({ length: 750 }, (_, i) =>
+      JSON.parse(
+        rec({
+          messageKey: `u_${i}`,
+          input: 100,
+          cost: 0.01,
+          created: `2026-01-01T10:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000+08:00`,
+        }),
+      ),
+    )
+    const html750 = genHTML(uniform750 as never, DEFAULT_COST, { live: false })
+    const script750 = html750.match(/<script>([\s\S]*?)<\/script>/)![1]
+    const dom750 = makeFakeDom({ withCanvas: true })
+    const charts750: Array<{ data: { labels: string[]; datasets: Array<{ data: Array<number | null> }> } }> = []
+    class FakeChart750 {
+      data: { labels: string[]; datasets: Array<{ data: Array<number | null> }> }
+      constructor(_ctx: unknown, cfg: { data: { labels: string[]; datasets: Array<{ data: Array<number | null> }> } }) {
+        this.data = cfg.data
+        charts750.push(this)
+      }
+      update() {}
+    }
+    new Function("document", "fetch", "Chart", "setInterval", "clearInterval", "setTimeout", "clearTimeout", script750)(
+      dom750.document,
+      fakeFetch,
+      FakeChart750,
+      () => 1,
+      () => {},
+      () => 1,
+      () => {},
+    )
+    expect(charts750[0].data.labels).toHaveLength(500)
+    expect(new Set(charts750[0].data.datasets[0].data)).toEqual(new Set([100]))
+    expect(new Set(charts750[1].data.datasets[1].data.map((v) => Number((v ?? 0).toFixed(6))))).toEqual(
+      new Set([Number((0.01 * DEFAULT_COST.rate).toFixed(6))]),
+    )
   })
 })

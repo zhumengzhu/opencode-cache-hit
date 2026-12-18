@@ -630,10 +630,58 @@ function hitValues(rows) {
 }
 
 /* Charts plot on a created-time x axis, so order points by created (records are globally
-   sorted by completion time; concurrent child sessions can interleave the two). Parsed,
-   not string-compared: the ISO strings carry a local offset. */
+   sorted by completion time; concurrent child sessions can interleave the two). Parsed once
+   in O(N) before sorting: the ISO strings carry a local offset. */
 function byCreated(data) {
-  return data.slice().sort(function(a, b){ return (Date.parse(a.created) || 0) - (Date.parse(b.created) || 0) })
+  var n = data.length
+  if (n <= 1) return data.slice()
+  var indexed = new Array(n)
+  for (var i = 0; i < n; i++) {
+    indexed[i] = { row: data[i], time: Date.parse(data[i].created) || 0, index: i }
+  }
+  indexed.sort(function(a, b){ return a.time - b.time || a.index - b.index })
+  var out = new Array(n)
+  for (var k = 0; k < n; k++) out[k] = indexed[k].row
+  return out
+}
+
+var MAX_CHART_POINTS = 500
+
+function buildChartSeries(data) {
+  var sorted = byCreated(data)
+  var n = sorted.length
+  var bucketCount = n <= MAX_CHART_POINTS ? n : MAX_CHART_POINTS
+  var labels = [], dIn = [], dOut = [], dCr = [], dCw = [], dHit = [], dCost = [], dDur = []
+  for (var b = 0; b < bucketCount; b++) {
+    var start = n <= MAX_CHART_POINTS ? b : Math.floor(b * n / bucketCount)
+    var end = n <= MAX_CHART_POINTS ? b + 1 : Math.floor((b + 1) * n / bucketCount)
+    if (end <= start) continue
+    var count = end - start
+    var sIn = 0, sOut = 0, sCr = 0, sCw = 0, sCost = 0, sDur = 0, sHit = 0, hitCnt = 0
+    for (var k = start; k < end; k++) {
+      var item = sorted[k]
+      sIn += item.input
+      sOut += item.output
+      sCr += item.cacheRead
+      sCw += item.cacheWrite
+      sCost += convertCost(costOf(item))
+      sDur += item.durationMs || 0
+      if (item.hitPercent != null) {
+        sHit += item.hitPercent
+        hitCnt++
+      }
+    }
+    var baseLabel = sorted[start].created.slice(0, 19).replace("T", " ")
+    labels.push(count > 1 ? baseLabel + " (\u00d7" + count + ")" : baseLabel)
+    dIn.push(sIn / count)
+    dOut.push(sOut / count)
+    dCr.push(sCr / count)
+    dCw.push(sCw / count)
+    dHit.push(hitCnt > 0 ? sHit / hitCnt : null)
+    dCost.push(sCost / count)
+    dDur.push(sDur / count)
+  }
+  return { labels: labels, dIn: dIn, dOut: dOut, dCr: dCr, dCw: dCw, dHit: dHit, dCost: dCost, dDur: dDur }
 }
 
 function sessionScopeLabel(rows) {
@@ -829,17 +877,16 @@ function chartAvailable() { return typeof Chart !== "undefined" }
 
 function chartCtx(id) { try { return document.getElementById(id).getContext("2d") } catch(e){ return null } }
 
-function buildTokenChart(data) {
+function buildTokenChart(series) {
   if (!chartAvailable()) return
   var ctx = chartCtx("chartTokens")
   if (!ctx) return
-  data = byCreated(data)
   var stacked = document.getElementById("toggleStack").checked
-  var labels = data.map(function(r){return r.created.slice(0,19).replace("T"," ")})
-  var dIn = data.map(function(r){return r.input})
-  var dOut = data.map(function(r){return r.output})
-  var dCr = data.map(function(r){return r.cacheRead})
-  var dCw = data.map(function(r){return r.cacheWrite})
+  var labels = series.labels
+  var dIn = series.dIn
+  var dOut = series.dOut
+  var dCr = series.dCr
+  var dCw = series.dCw
   if (chartTokens) {
     chartTokens.data.labels = labels
     chartTokens.data.datasets[0].data = dIn
@@ -872,14 +919,13 @@ function buildTokenChart(data) {
   })
 }
 
-function buildHitCostChart(data) {
+function buildHitCostChart(series) {
   if (!chartAvailable()) return
   var ctx = chartCtx("chartHitCost")
   if (!ctx) return
-  data = byCreated(data)
-  var labels = data.map(function(r){return r.created.slice(0,19).replace("T"," ")})
-  var dHit = data.map(function(r){return r.hitPercent})
-  var dCost = data.map(function(r){return convertCost(costOf(r))})
+  var labels = series.labels
+  var dHit = series.dHit
+  var dCost = series.dCost
   if (chartHitCost) {
     chartHitCost.data.labels = labels
     chartHitCost.data.datasets[0].data = dHit
@@ -914,13 +960,12 @@ function buildHitCostChart(data) {
   })
 }
 
-function buildDurationChart(data) {
+function buildDurationChart(series) {
   if (!chartAvailable()) return
   var ctx = chartCtx("chartDuration")
   if (!ctx) return
-  data = byCreated(data)
-  var labels = data.map(function(r){return r.created.slice(0,19).replace("T"," ")})
-  var dDur = data.map(function(r){return r.durationMs||0})
+  var labels = series.labels
+  var dDur = series.dDur
   if (chartDuration) {
     chartDuration.data.labels = labels
     chartDuration.data.datasets[0].data = dDur
@@ -1113,9 +1158,12 @@ function refresh() {
   var data = getFilteredData()
   renderSummary(data)
   updateSubtitle(data)
-  buildTokenChart(data)
-  buildHitCostChart(data)
-  buildDurationChart(data)
+  if (chartAvailable()) {
+    var series = buildChartSeries(data)
+    buildTokenChart(series)
+    buildHitCostChart(series)
+    buildDurationChart(series)
+  }
   renderSessionTable(data)
   renderDetailTable(data)
 }
