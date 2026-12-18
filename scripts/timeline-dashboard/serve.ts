@@ -418,13 +418,14 @@ export function createDashboardFetch(options: {
     if (req.method !== "GET" && req.method !== "HEAD") {
       return new Response("Method Not Allowed", { status: 405 })
     }
+    const isHead = req.method === "HEAD"
     if (url.pathname === "/favicon.ico") {
       return new Response(null, { status: 204 })
     }
     if (url.pathname === "/" || url.pathname === "/index.html") {
       const { etag, cursor, records, cost } = await store.getSnapshot()
-      const html = genHTML(records, cost, { live: true, initialEtag: etag, initialCursor: cursor })
-      return new Response(html, {
+      const body = isHead ? null : genHTML(records, cost, { live: true, initialEtag: etag, initialCursor: cursor })
+      return new Response(body, {
         status: 200,
         headers: {
           "Content-Type": "text/html; charset=utf-8",
@@ -444,24 +445,22 @@ export function createDashboardFetch(options: {
           },
         })
       }
-      const { mode, records } = store.deltaRecordsSince(url.searchParams.get("since"))
-      return new Response(
-        JSON.stringify({
-          mode,
-          cursor: snapshot.cursor,
-          records,
-          cost: snapshot.cost,
-          updatedAt: snapshot.updatedAt,
-        }),
-        {
-          status: 200,
-          headers: {
-            "Content-Type": "application/json; charset=utf-8",
-            ETag: snapshot.etag,
-            "Cache-Control": "no-cache",
-          },
+      const body = isHead
+        ? null
+        : JSON.stringify({
+            ...store.deltaRecordsSince(url.searchParams.get("since")),
+            cursor: snapshot.cursor,
+            cost: snapshot.cost,
+            updatedAt: snapshot.updatedAt,
+          })
+      return new Response(body, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          ETag: snapshot.etag,
+          "Cache-Control": "no-cache",
         },
-      )
+      })
     }
     return new Response("Not Found", { status: 404 })
   }

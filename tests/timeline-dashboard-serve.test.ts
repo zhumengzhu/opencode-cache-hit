@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { genHTML, parseArgs } from "../scripts/timeline-dashboard.ts"
@@ -114,6 +114,36 @@ describe("parseArgs (--serve)", () => {
     } finally {
       blocker.stop(true)
     }
+  })
+
+  test("CLI prints Local URL and non-loopback warning on --host 0.0.0.0 and exits cleanly on SIGTERM", async () => {
+    const dir = await tempDir()
+    const proc = Bun.spawn(
+      ["bun", "scripts/timeline-dashboard.ts", "--serve", "--host", "0.0.0.0", "--port", "0", join(dir, "*.jsonl")],
+      { stderr: "pipe", stdout: "pipe" },
+    )
+    const reader = proc.stderr.getReader()
+    const decoder = new TextDecoder()
+    let stderr = ""
+    const deadline = Date.now() + 5000
+    try {
+      while (Date.now() < deadline && !stderr.includes("Press Ctrl+C to stop.")) {
+        const chunk = await Promise.race([
+          reader.read(),
+          Bun.sleep(1000).then(() => ({ value: undefined, done: true })),
+        ])
+        if (chunk.value) stderr += decoder.decode(chunk.value, { stream: true })
+        if (chunk.done) break
+      }
+    } finally {
+      reader.releaseLock()
+      proc.kill("SIGTERM")
+    }
+    const exitCode = await Promise.race([proc.exited, Bun.sleep(3000).then(() => -1)])
+    expect(stderr).toContain("Serving timeline dashboard at http://0.0.0.0:")
+    expect(stderr).toContain("Local URL: http://127.0.0.1:")
+    expect(stderr).toContain("warning: listening on non-loopback address 0.0.0.0 without authentication")
+    expect(exitCode).toBe(0)
   })
 })
 
@@ -346,6 +376,54 @@ describe("createDashboardFetch (HTTP seam)", () => {
     ])
     expect(b1.updatedAt).toBe(b2.updatedAt)
     expect(b1.records).toHaveLength(1)
+  })
+
+  test("HEAD / and HEAD /api/data return ETag headers with empty bodies", async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, "timeline-2026-01-01.jsonl"), rec({ messageKey: "ses_a:m1" }) + "\n")
+    const handler = createDashboardFetch({ patterns: [join(dir, "*.jsonl")] })
+
+    const headHtml = await handler(new Request("http://127.0.0.1:8787/", { method: "HEAD" }))
+    expect(headHtml.status).toBe(200)
+    expect(headHtml.headers.get("etag")).toBeTruthy()
+    expect(await headHtml.text()).toBe("")
+
+    const headData = await handler(new Request("http://127.0.0.1:8787/api/data", { method: "HEAD" }))
+    expect(headData.status).toBe(200)
+    expect(headData.headers.get("etag")).toBeTruthy()
+    expect(await headData.text()).toBe("")
+  })
+
+  test("recovers cleanly with mode: full across real log rotation and deltaLog overflow", async () => {
+    const dir = await tempDir()
+    const active = join(dir, "timeline-2026-01-01.jsonl")
+    const backup = `${active}.1`
+    await writeFile(active, rec({ messageKey: "ses_a:m1", input: 100 }) + "\n")
+
+    const handler = createDashboardFetch({ patterns: [join(dir, "timeline-*.jsonl*")] })
+    const r1 = await handler(new Request("http://127.0.0.1:8787/api/data"))
+    const b1 = (await r1.json()) as { cursor: string; records: Array<{ messageKey: string }> }
+    expect(b1.records.map((r) => r.messageKey)).toEqual(["ses_a:m1"])
+
+    // Simulate real log rotation: active -> .1, new active file created
+    await rename(active, backup)
+    await writeFile(active, rec({ messageKey: "ses_a:m2", input: 200, created: "2026-01-01T10:01:00.000+08:00" }) + "\n")
+
+    const rotRes = await handler(new Request(`http://127.0.0.1:8787/api/data?since=${encodeURIComponent(b1.cursor)}`))
+    const rotBody = (await rotRes.json()) as { mode: string; cursor: string; records: Array<{ messageKey: string }> }
+    expect(rotBody.mode).toBe("full")
+    expect(rotBody.records.map((r) => r.messageKey)).toEqual(["ses_a:m1", "ses_a:m2"])
+
+    // Exceed MAX_DELTA_LOG (5000) so an earlier cursor falls back from delta to full
+    const bulk: string[] = []
+    for (let i = 0; i < 5005; i++) {
+      bulk.push(rec({ messageKey: `ses_a:bulk_${i}`, input: i, created: "2026-01-01T10:02:00.000+08:00" }))
+    }
+    await appendFile(active, bulk.join("\n") + "\n")
+    const overflowRes = await handler(new Request(`http://127.0.0.1:8787/api/data?since=${encodeURIComponent(rotBody.cursor)}`))
+    const overflowBody = (await overflowRes.json()) as { mode: string; records: unknown[] }
+    expect(overflowBody.mode).toBe("full")
+    expect(overflowBody.records).toHaveLength(5007)
   })
 })
 
@@ -789,5 +867,102 @@ describe("genHTML (static vs live refresh behavior)", () => {
     byId.get("btnRefresh")!.dispatch("click")
     await Bun.sleep(10)
     expect(byId.get("subtitle")!.textContent).toBe("1 records (filtered), 1 sessions, m1")
+  })
+
+  test("Auto interval selector registers/clears timers, guards overlapping fetches, and handles mode: full reset to empty", async () => {
+    const initial = [
+      JSON.parse(rec({ messageKey: "m1", rootSessionId: "ses_1", modelId: "m1", created: "2026-01-01T10:00:00.000+08:00" })),
+    ]
+    const html = genHTML(initial, DEFAULT_COST, { live: true, initialEtag: '"v1"', initialCursor: "1:1" })
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+    expect(scriptMatch).toBeTruthy()
+
+    const { document, byId } = makeFakeDom()
+    const intervals = new Map<number, { fn: () => void; ms: number }>()
+    const cleared: number[] = []
+    let nextTimerId = 1
+    const fakeSetInterval = (fn: () => void, ms: number) => {
+      const id = nextTimerId++
+      intervals.set(id, { fn, ms })
+      return id
+    }
+    const fakeClearInterval = (id: number) => {
+      cleared.push(id)
+      intervals.delete(id)
+    }
+
+    let resolvePending!: (val: unknown) => void
+    let fetchCount = 0
+    const queued: Array<() => Promise<unknown>> = [
+      () => new Promise((r) => { resolvePending = r }),
+      async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: (k: string) => (k.toLowerCase() === "etag" ? '"v2"' : null) },
+        json: async () => ({
+          mode: "full",
+          cursor: "2:0",
+          records: [],
+          cost: DEFAULT_COST,
+          updatedAt: "2026-01-02T10:00:00.000Z",
+        }),
+      }),
+    ]
+    const fakeFetch = () => {
+      fetchCount++
+      return queued.shift()!()
+    }
+
+    const runner = new Function("document", "fetch", "setInterval", "clearInterval", "setTimeout", "clearTimeout", scriptMatch![1])
+    runner(document, fakeFetch, fakeSetInterval, fakeClearInterval, () => 1, () => {})
+
+    const selAuto = byId.get("autoRefresh")!
+    selAuto.value = "5000"
+    selAuto.dispatch("change")
+    expect(intervals.size).toBe(1)
+    const firstTimer = intervals.get(1)!
+    expect(firstTimer.ms).toBe(5000)
+
+    // First auto tick starts a fetch; overlapping manual/auto tick is dropped while liveInFlight is true
+    firstTimer.fn()
+    firstTimer.fn()
+    byId.get("btnRefresh")!.dispatch("click")
+    expect(fetchCount).toBe(1)
+    expect(byId.get("btnRefresh")!.disabled).toBe(true)
+
+    resolvePending({
+      ok: true,
+      status: 200,
+      headers: { get: (k: string) => (k.toLowerCase() === "etag" ? '"v1b"' : null) },
+      json: async () => ({
+        mode: "delta",
+        cursor: "1:2",
+        records: [JSON.parse(rec({ messageKey: "m2", created: "2026-01-02T10:00:00.000+08:00" }))],
+        cost: DEFAULT_COST,
+        updatedAt: "2026-01-02T09:59:00.000Z",
+      }),
+    })
+    await Bun.sleep(10)
+    expect(byId.get("btnRefresh")!.disabled).toBe(false)
+    expect(byId.get("detailBody")!.innerHTML).toContain("m2")
+
+    // Switch interval 5000 -> 15000 clears old timer, and polling mode: full -> [] resets unpinned dates
+    selAuto.value = "15000"
+    selAuto.dispatch("change")
+    expect(cleared).toEqual([1])
+    expect(intervals.get(2)?.ms).toBe(15000)
+
+    intervals.get(2)!.fn()
+    await Bun.sleep(10)
+    expect(fetchCount).toBe(2)
+    expect(byId.get("filterDateFrom")!.value).toBe("")
+    expect(byId.get("filterDateTo")!.value).toBe("")
+    expect(byId.get("subtitle")!.textContent).toBe("0 records — waiting for timeline logs...")
+
+    // Switch back to Off (0) clears interval without starting a new one
+    selAuto.value = "0"
+    selAuto.dispatch("change")
+    expect(cleared).toEqual([1, 2])
+    expect(intervals.size).toBe(0)
   })
 })
