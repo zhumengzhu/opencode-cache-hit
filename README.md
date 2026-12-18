@@ -11,7 +11,9 @@ OpenCode **TUI sidebar plugin** for prompt **cache hit rate**, **token usage**, 
 
 ![Cache Hit sidebar panel](docs/assets/cache-hit-panel.v4.png)
 
-![Cache Hit dashboard](docs/assets/cache-hit-dashboard.png)
+### Timeline Dashboard — `bun scripts/timeline-dashboard.ts --serve`
+
+![Timeline Dashboard](docs/assets/cache-hit-dashboard.png)
 
 ## Why this plugin
 

@@ -335,9 +335,11 @@ When OpenCode reports `msg.cost: 0` (e.g. unpriced ACP backends) and `dynamicPri
 
 Default log dir matches `timeline.dir` in plugin config (`~/.local/share/opencode/logs/cache-hit/`).
 
-The dashboard's Per-Call table shows a **Producer** column and filter, so records written by `opencode/<version>`, `pi`, and `dsh` into the same directory stay distinguishable (older rows without the field show as `unknown`).
+The dashboard's Per-Call table shows a **Producer** column and filter, so records written by `opencode/<version>`, `pi`, and `dsh` into the same directory stay distinguishable (older rows without the field show as `unknown`). The filter panel also provides **All / Last N days** range presets, a **`< Today >`** single-day stepper alongside custom dates, an independent **Provider** filter before **Model** (defaulting missing `providerId` to `unknown`), a full-width search bar with inline clear, and a top-right **Reset** button with an active filter count.
 
-The summary area also includes a **Model Mix** panel that ranks models by share of total tokens (input + output + cache read + cache write), with a bar, percentage, and compact token count per model; it follows the active filters.
+The summary area also includes an **Activity Heatmap** panel (between the filter panel and **Model Mix**) showing a 53-week GitHub-style calendar grid with a **Tokens / Calls / Cost / Hit %** switcher; it follows facet and search filters, dims dates outside the active date range, and filters to a single day on cell click (click again to restore `All`).
+
+The **Model Mix** panel below it ranks models by share of total tokens (input + output + cache read + cache write), with a bar, percentage, and compact token count per model; it follows the active filters.
 
 ### Phase 2 — sidebar Timeline section (planned)
 

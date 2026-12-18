@@ -350,9 +350,11 @@ bun scripts/timeline-dashboard.ts --serve
 
 默认日志目录与插件 `timeline.dir` 一致（`~/.local/share/opencode/logs/cache-hit/`）。
 
-仪表盘的 Per-Call 表格新增 **Producer** 列与筛选器：`opencode/<version>`、`pi`、`dsh` 写入同一目录时仍可区分（没有该字段的旧记录显示为 `unknown`）。
+仪表盘的 Per-Call 表格新增 **Producer** 列与筛选器：`opencode/<version>`、`pi`、`dsh` 写入同一目录时仍可区分（没有该字段的旧记录显示为 `unknown`）。筛选面板还提供 **All / Last N days** 范围预设、配合自定义日期使用的 **`< Today >`** 单日切换器、位于 **Model** 之前的独立 **Provider** 筛选器（缺失 `providerId` 回退为 `unknown`）、独立成行且带一键清空按钮的搜索栏，以及带生效条件计数的右上角 **Reset** 按钮。
 
-摘要区还包含 **Model Mix** 面板，按总 token 占比（input + output + cache read + cache write）对模型排序，每个模型显示占比条、百分比和紧凑 token 数；随当前筛选条件更新。
+摘要区在筛选面板与 **Model Mix** 之间还提供 **Activity Heatmap** 日历热力图，按 53 周 GitHub 风格展示每日活动，并支持 **Tokens / Calls / Cost / Hit %** 指标切换；随分面与搜索条件更新，自动淡化当前日期范围之外的格子，点击任意一天即可筛选到该日（再次点击恢复 `All`）。
+
+紧邻下方的 **Model Mix** 面板按总 token 占比（input + output + cache read + cache write）对模型排序，每个模型显示占比条、百分比和紧凑 token 数；随当前筛选条件更新。
 
 ### Phase 2 — 侧栏「Timeline」折叠段
 

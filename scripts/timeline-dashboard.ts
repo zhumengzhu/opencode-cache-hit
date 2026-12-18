@@ -396,6 +396,47 @@ h2{font-size:16px;margin:24px 0 8px;color:#e6edf3;border-bottom:1px solid #30363
 .card .val{font-size:22px;font-weight:600;color:#f0f6fc;margin-top:4px}
 .card .lbl{font-size:12px;color:#8b949e;text-transform:uppercase;letter-spacing:.05em}
 .card .subval{font-size:13px;color:#8b949e;margin-top:2px}
+.activity-heatmap{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px 16px 12px;margin-bottom:16px}
+.hm-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px}
+.hm-title{font-size:14px;font-weight:500;color:#e6edf3}
+.hm-metrics{display:inline-flex;align-items:center;gap:2px;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:2px}
+.hm-metric{background:transparent;color:#8b949e;border:1px solid transparent;border-radius:4px;padding:3px 9px;font-size:12px;font-weight:500;cursor:pointer;line-height:1.2}
+.hm-metric:hover{color:#e6edf3;background:#161b22}
+.hm-metric.active{background:#1f6feb33;color:#58a6ff;border-color:#388bfd66}
+.hm-metric:focus-visible,.hm-cell:focus-visible{outline:2px solid #58a6ff;outline-offset:1px}
+.hm-scroll{overflow-x:auto;padding:4px;margin:-4px}
+.hm-matrix{display:grid;grid-template-columns:28px repeat(53,minmax(11px,1fr));grid-template-rows:16px repeat(7,auto);gap:3px;min-width:740px;align-items:center}
+.hm-month{font-size:11px;color:#8b949e;line-height:16px;white-space:nowrap;overflow:visible;user-select:none;align-self:end}
+.hm-dow{font-size:11px;color:#8b949e;line-height:1;user-select:none;text-align:right;padding-right:4px}
+.hm-cell{display:block;width:100%;aspect-ratio:1;padding:0;min-width:0;min-height:0;border-radius:3px;border:1px solid rgba(240,246,252,.06);background:#21262d;cursor:pointer;transition:transform .12s ease,opacity .15s ease,border-color .12s ease}
+.hm-cell:hover{transform:scale(1.15);border-color:rgba(240,246,252,.35);z-index:2;position:relative}
+.hm-cell:disabled{cursor:default}
+.hm-cell:disabled:hover{transform:none;border-color:rgba(240,246,252,.06)}
+.hm-cell[data-level="0"]{background:#21262d}
+.hm-cell[data-level="1"]{background:#0e4429}
+.hm-cell[data-level="2"]{background:#006d32}
+.hm-cell[data-level="3"]{background:#26a641}
+.hm-cell[data-level="4"]{background:#39d353}
+.hm-cell[data-mode="hit"][data-level="1"]{background:#da3633}
+.hm-cell[data-mode="hit"][data-level="2"]{background:#9e6a03}
+.hm-cell[data-mode="hit"][data-level="3"]{background:#238636}
+.hm-cell[data-mode="hit"][data-level="4"]{background:#39d353}
+.hm-cell.hm-dim{opacity:.32}
+.hm-cell.hm-dim:hover{opacity:.85}
+.hm-cell.hm-selected{outline:1.5px solid #58a6ff;outline-offset:1px;border-color:#58a6ff;z-index:1;position:relative}
+.hm-foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:10px;font-size:12px;color:#8b949e;font-variant-numeric:tabular-nums}
+.hm-legend{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#8b949e}
+.hm-swatch{display:inline-block;width:11px;height:11px;border-radius:2px;border:1px solid rgba(240,246,252,.06)}
+.hm-swatch[data-level="0"]{background:#21262d}
+.hm-swatch[data-level="1"]{background:#0e4429}
+.hm-swatch[data-level="2"]{background:#006d32}
+.hm-swatch[data-level="3"]{background:#26a641}
+.hm-swatch[data-level="4"]{background:#39d353}
+.hm-legend[data-mode="hit"] .hm-swatch[data-level="1"]{background:#da3633}
+.hm-legend[data-mode="hit"] .hm-swatch[data-level="2"]{background:#9e6a03}
+.hm-legend[data-mode="hit"] .hm-swatch[data-level="3"]{background:#238636}
+.hm-legend[data-mode="hit"] .hm-swatch[data-level="4"]{background:#39d353}
+@media (prefers-reduced-motion:reduce){.hm-cell{transition:none}.hm-cell:hover{transform:none}}
 .model-mix{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px 16px 10px;margin-bottom:16px}
 .model-mix-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:8px}
 .model-mix-title{font-size:14px;font-weight:500;color:#e6edf3}
@@ -418,12 +459,56 @@ h2{font-size:16px;margin:24px 0 8px;color:#e6edf3;border-bottom:1px solid #30363
   .mx-tok{grid-area:tok}
 }
 @media (prefers-reduced-motion:reduce){.mx-fill{transition:none}}
-.filters{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:16px;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px}
-.filters label{font-size:13px;color:#8b949e;margin-right:4px}
-.filters input,.filters select{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;font-size:13px}
-.filters select{min-width:120px}
-.filters button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;font-size:13px;cursor:pointer}
-.filters button:hover{background:#30363d}
+.filter-panel{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px 16px;margin-bottom:16px;display:flex;flex-direction:column;gap:12px}
+.filter-panel input,.filter-panel select{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;font-size:13px;min-height:32px}
+.filter-panel input[type="date"]{color-scheme:dark}
+.filter-panel input:hover,.filter-panel select:hover{border-color:#484f58}
+.filter-panel input:focus-visible,.filter-panel select:focus-visible,.filter-panel button:focus-visible{outline:2px solid #58a6ff;outline-offset:1px}
+.fp-time-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding-bottom:12px;border-bottom:1px solid #21262d}
+.fp-group-label{font-size:12px;color:#8b949e;font-weight:500}
+.fp-presets{display:inline-flex;align-items:center;gap:2px;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:2px}
+.fp-preset{background:transparent;color:#8b949e;border:1px solid transparent;border-radius:4px;padding:4px 10px;font-size:12px;font-weight:500;cursor:pointer;line-height:1.2}
+.fp-preset:hover{color:#e6edf3;background:#161b22}
+.fp-preset.active{background:#1f6feb33;color:#58a6ff;border-color:#388bfd66}
+.fp-day-nav{display:inline-flex;align-items:center;gap:1px;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:2px}
+.fp-day-step{padding:4px 8px;min-width:26px;text-align:center;font-size:14px;line-height:1.1}
+.fp-day-nav .fp-day-today{border-left:1px solid #21262d;border-right:1px solid #21262d;border-radius:3px}
+.fp-day-nav .fp-day-today.active{border-color:#388bfd66;border-radius:4px}
+.fp-day-step:disabled{color:#484f58;cursor:not-allowed}
+.fp-day-step:disabled:hover{color:#484f58;background:transparent}
+.fp-last-n{display:inline-flex;align-items:center;gap:4px;border-radius:4px;padding-right:8px;border:1px solid transparent;cursor:pointer}
+.fp-last-n:hover:not(.active){background:#161b22}
+.fp-last-n:hover:not(.active) .fp-preset,.fp-last-n:hover:not(.active) .fp-unit{color:#e6edf3}
+.fp-last-n .fp-preset:hover{background:transparent}
+.fp-last-n.active{background:#1f6feb33;border-color:#388bfd66}
+.fp-last-n.active .fp-preset{background:transparent;border-color:transparent;color:#58a6ff}
+.fp-last-n.active .fp-unit{color:#58a6ff}
+.fp-last-n .fp-preset{padding-right:4px}
+.filter-panel .fp-last-input{width:44px;min-height:22px;padding:2px 4px;text-align:center;font-size:12px;font-variant-numeric:tabular-nums;border-radius:4px;-moz-appearance:textfield}
+.filter-panel .fp-last-input::-webkit-inner-spin-button,.filter-panel .fp-last-input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.fp-unit{font-size:12px;color:#8b949e;user-select:none;cursor:pointer}
+.fp-dates{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.fp-date-sep{color:#6e7681;font-size:12px}
+.fp-reset{margin-left:auto;background:#21262d;color:#8b949e;border:1px solid #30363d;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:500;cursor:pointer;min-height:30px}
+.fp-reset:hover{background:#30363d;color:#e6edf3}
+.fp-reset[data-active="true"]{color:#f0f6fc;border-color:#388bfd88;background:#1f6feb26}
+.fp-reset[data-active="true"]:hover{background:#1f6feb40}
+.fp-facets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.fp-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.fp-field label{font-size:12px;color:#8b949e}
+.fp-field select{width:100%;min-width:0}
+.fp-search-row{display:flex;align-items:center}
+.fp-search-wrap{position:relative;flex:1;display:flex;align-items:center}
+.fp-search-icon{position:absolute;left:10px;color:#8b949e;pointer-events:none;display:inline-flex}
+.filter-panel .fp-search-input{width:100%;padding:7px 32px 7px 32px}
+.fp-search-clear{position:absolute;right:6px;background:transparent;border:none;color:#8b949e;cursor:pointer;width:22px;height:22px;border-radius:4px;font-size:15px;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+.fp-search-clear[hidden]{display:none}
+.fp-search-clear:hover{background:#21262d;color:#e6edf3}
+.table-controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:4px;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:8px 14px}
+.table-controls label{font-size:13px;color:#8b949e}
+.table-controls select{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:5px 8px;font-size:13px}
+@media (max-width:960px){.fp-facets{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}}
+@media (max-width:640px){.fp-reset{margin-left:0}.fp-dates{width:100%}}
 .chart-wrap{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:16px;margin-bottom:16px}
 .chart-wrap canvas{width:100%!important;max-height:320px}
 .table-wrap{overflow-x:auto;background:#161b22;border:1px solid #30363d;border-radius:8px;margin-bottom:16px}
@@ -474,35 +559,89 @@ tr:hover td{background:#1c2128}
 
 <div class="grid" id="summaryGrid"></div>
 
+<div class="filter-panel" role="region" aria-label="Filters">
+  <div class="fp-time-row">
+    <span class="fp-group-label">Time</span>
+    <div class="fp-presets" role="group" aria-label="Date range presets">
+      <button type="button" class="fp-preset active" id="presetAll" data-range="all" aria-pressed="true">All</button>
+      <span class="fp-last-n" id="presetLastNWrap">
+        <button type="button" class="fp-preset" id="presetLastN" data-range="lastN" aria-pressed="false">Last</button>
+        <input type="number" class="fp-last-input" id="filterLastDays" min="1" max="3650" step="1" value="7" aria-label="Last N days">
+        <label for="filterLastDays" class="fp-unit">days</label>
+      </span>
+    </div>
+    <div class="fp-day-nav" role="group" aria-label="Single day navigation">
+      <button type="button" class="fp-preset fp-day-step" id="dayPrev" aria-label="Previous day" title="Previous day">&#8249;</button>
+      <button type="button" class="fp-preset fp-day-today" id="presetToday" data-range="today" aria-pressed="false">Today</button>
+      <button type="button" class="fp-preset fp-day-step" id="dayNext" aria-label="Next day" title="Next day">&#8250;</button>
+    </div>
+    <div class="fp-dates">
+      <input type="date" id="filterDateFrom" aria-label="From date">
+      <span class="fp-date-sep" aria-hidden="true">-</span>
+      <input type="date" id="filterDateTo" aria-label="To date">
+    </div>
+    <button type="button" class="fp-reset" id="filterReset" data-active="false" title="Restore the full date range and clear all filters">Reset</button>
+  </div>
+
+  <div class="fp-facets">
+    <div class="fp-field">
+      <label for="filterSession">Session</label>
+      <select id="filterSession"><option value="all">All</option></select>
+    </div>
+    <div class="fp-field">
+      <label for="filterScope">Scope</label>
+      <select id="filterScope"><option value="all">All</option><option value="main">main</option><option value="child">child</option></select>
+    </div>
+    <div class="fp-field">
+      <label for="filterProducer">Producer</label>
+      <select id="filterProducer"><option value="all">All</option></select>
+    </div>
+    <div class="fp-field">
+      <label for="filterProvider">Provider</label>
+      <select id="filterProvider"><option value="all">All</option></select>
+    </div>
+    <div class="fp-field">
+      <label for="filterModel">Model</label>
+      <select id="filterModel"><option value="all">All</option></select>
+    </div>
+  </div>
+
+  <div class="fp-search-row">
+    <div class="fp-search-wrap">
+      <span class="fp-search-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M10.68 11.74a6 6 0 0 1-7.922-8.982 6 6 0 0 1 8.982 7.922l3.04 3.04a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215ZM11.5 7a4.499 4.499 0 1 0-8.997 0A4.499 4.499 0 0 0 11.5 7Z"></path></svg>
+      </span>
+      <input type="text" class="fp-search-input" id="filterSearch" aria-label="Search timeline records" placeholder="Search session, model, provider, or messageKey...">
+      <button type="button" class="fp-search-clear" id="filterSearchClear" aria-label="Clear search" title="Clear search" hidden>&times;</button>
+    </div>
+  </div>
+</div>
+
+<div class="activity-heatmap" role="region" aria-label="Activity Heatmap">
+  <div class="hm-head">
+    <span class="hm-title">Activity Heatmap <span class="tip-trigger" data-tip="Daily activity over a 53-week calendar (follows facet and search filters). Click any day to filter to that day; click again to clear." style="font-size:11px;color:#8b949e;cursor:help"><span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid #8b949e;border-radius:50%;font-size:10px;font-weight:700;line-height:1;color:#8b949e;font-style:normal;margin-right:1px">!</span></span></span>
+    <div class="hm-metrics" role="group" aria-label="Heatmap metric">
+      <button type="button" class="hm-metric active" id="hmMetricTokens" data-metric="tokens" aria-pressed="true">Tokens</button>
+      <button type="button" class="hm-metric" id="hmMetricCalls" data-metric="calls" aria-pressed="false">Calls</button>
+      <button type="button" class="hm-metric" id="hmMetricCost" data-metric="cost" aria-pressed="false">Cost</button>
+      <button type="button" class="hm-metric" id="hmMetricHit" data-metric="hit" aria-pressed="false">Hit %</button>
+    </div>
+  </div>
+  <div class="hm-scroll">
+    <div class="hm-matrix" id="heatmapGrid"></div>
+  </div>
+  <div class="hm-foot">
+    <span id="heatmapMeta"></span>
+    <div class="hm-legend" id="heatmapLegend"></div>
+  </div>
+</div>
+
 <div class="model-mix">
   <div class="model-mix-head">
     <span class="model-mix-title">Model Mix <span class="tip-trigger" data-tip="Share of total tokens per model. Total tokens = input + output + cache read + cache write, matching the Total Tokens card." style="font-size:11px;color:#8b949e;cursor:help"><span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid #8b949e;border-radius:50%;font-size:10px;font-weight:700;line-height:1;color:#8b949e;font-style:normal;margin-right:1px">!</span></span></span>
     <span class="model-mix-meta" id="modelMixMeta"></span>
   </div>
   <div class="mx-rows" id="modelMixRows"></div>
-</div>
-
-<div class="filters">
-  <label>Time</label>
-  <input type="date" id="filterDateFrom">
-  <span class="muted">--</span>
-  <input type="date" id="filterDateTo">
-
-  <label style="margin-left:8px">Session</label>
-  <select id="filterSession"><option value="all">All</option></select>
-
-  <label style="margin-left:8px">Scope</label>
-  <select id="filterScope"><option value="all">All</option><option value="main">main</option><option value="child">child</option></select>
-
-  <label style="margin-left:8px">Producer</label>
-  <select id="filterProducer"><option value="all">All</option></select>
-
-  <label style="margin-left:8px">Model</label>
-  <select id="filterModel"><option value="all">All</option></select>
-
-  <label style="margin-left:8px">Search</label>
-  <input type="text" id="filterSearch" placeholder="session / model / messageKey..." style="width:220px">
-  <button type="button" id="filterReset" title="Restore the full date range and clear all filters">Reset</button>
 </div>
 
 <div class="chart-wrap">
@@ -539,8 +678,8 @@ tr:hover td{background:#1c2128}
 </div>
 
 <h2>Per-Call Detail <span class="tip-trigger" data-tip="Each row is one assistant message. Click to expand all JSONL fields" style="font-size:11px;color:#8b949e;cursor:help"><span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid #8b949e;border-radius:50%;font-size:10px;font-weight:700;line-height:1;color:#8b949e;font-style:normal;margin-right:1px">!</span></span></h2> <span style="font-size:12px;color:#8b949e">(click a row to expand, a header to sort; shows the first N rows in the current order)</span>
-<div class="filters" style="margin-bottom:4px">
-  <label style="color:#8b949e">Rows</label>
+<div class="table-controls">
+  <label for="pageSize">Rows</label>
   <select id="pageSize" style="width:70px">
     <option value="20">20</option><option value="50" selected>50</option>
     <option value="100">100</option><option value="500">500</option><option value="99999">All</option>
@@ -563,7 +702,7 @@ var RAW_DATA = TMPL_DATA
 var LIVE_MODE = TMPL_LIVE_MODE
 var INITIAL_ETAG = TMPL_INITIAL_ETAG
 var INITIAL_CURSOR = TMPL_INITIAL_CURSOR
-var EXPAND_FIELDS = ["schema","producer","recordedAt","sessionId","rootSessionId","scope","messageKey","modelId","created","completedAt","durationMs","isComplete","input","output","reasoning","cacheRead","cacheWrite","contextTokens","cost","hitPercent","skippedForHit","skippedForMetrics","ttftMs","ttftSource","tps","tpot","itlP50","itlP90","itlCount","finish","toolDurations"]
+var EXPAND_FIELDS = ["schema","producer","recordedAt","sessionId","rootSessionId","scope","messageKey","modelId","providerId","created","completedAt","durationMs","isComplete","input","output","reasoning","cacheRead","cacheWrite","contextTokens","cost","hitPercent","skippedForHit","skippedForMetrics","ttftMs","ttftSource","tps","tpot","itlP50","itlP90","itlCount","finish","toolDurations"]
 
 function fmtTtft(ms) { if (ms == null) return "-"; return ms < 1000 ? ms + "ms" : (ms / 1000).toFixed(1) + "s" }
 function fmtTps(v) { if (v == null) return "-"; return Math.round(v) + " tok/s" }
@@ -800,10 +939,14 @@ function updateSubtitle(data) {
     (models.length?", "+models.join(", "):"")
 }
 
-var dateFromPinned = false
-var dateToPinned = false
+var activeDatePreset = "all"
+var fullMinDate = ""
+var fullMaxDate = ""
 var autoMinDate = ""
 var autoMaxDate = ""
+var dateFromPinned = false
+var dateToPinned = false
+var FACET_IDS = ["filterSession","filterScope","filterProducer","filterProvider","filterModel"]
 
 function uniqueSortedDates() {
   var set = new Set()
@@ -813,15 +956,130 @@ function uniqueSortedDates() {
   return Array.from(set).sort()
 }
 
+function fmtLocalDate(d) {
+  var pad = function(n){ return String(n).padStart(2, "0") }
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate())
+}
+
+function localDateStr(offsetDays) {
+  var d = new Date()
+  d.setHours(12, 0, 0, 0)
+  d.setDate(d.getDate() + (offsetDays || 0))
+  return fmtLocalDate(d)
+}
+
+function parseLocalDate(dateStr) {
+  var parts = dateStr.split("-")
+  return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]), 12, 0, 0, 0)
+}
+
+function shiftDateStr(dateStr, deltaDays) {
+  var d = parseLocalDate(dateStr)
+  d.setDate(d.getDate() + deltaDays)
+  return fmtLocalDate(d)
+}
+
+function dayStepTargets() {
+  var today = localDateStr(0)
+  var df = document.getElementById("filterDateFrom").value
+  var dt = document.getElementById("filterDateTo").value
+  var maxDay = (fullMaxDate && fullMaxDate > today) ? fullMaxDate : today
+  var minDay = fullMinDate || ""
+  var prev = null
+  var next = null
+  if (df && dt && df === dt) {
+    prev = shiftDateStr(df, -1)
+    next = shiftDateStr(df, 1)
+  } else {
+    prev = (dt && dt < today) ? dt : shiftDateStr(today, -1)
+    if (dt && dt < maxDay) {
+      var cand = (minDay && dt < minDay) ? minDay : shiftDateStr(dt, 1)
+      next = cand > maxDay ? maxDay : cand
+    }
+  }
+  if (prev && (!minDay || prev < minDay)) prev = null
+  if (next && next > maxDay) next = null
+  return { prev: prev, next: next }
+}
+
+function syncDayNav() {
+  var targets = dayStepTargets()
+  var prevBtn = document.getElementById("dayPrev")
+  var nextBtn = document.getElementById("dayNext")
+  prevBtn.disabled = !targets.prev
+  prevBtn.title = targets.prev ? "Previous day (" + targets.prev + ")" : "No earlier dates"
+  nextBtn.disabled = !targets.next
+  nextBtn.title = targets.next ? "Next day (" + targets.next + ")" : "Already at latest day"
+}
+
+function readLastDays() {
+  var raw = parseInt(document.getElementById("filterLastDays").value, 10)
+  if (!isFinite(raw) || raw < 1) return null
+  return Math.min(raw, 3650)
+}
+
+function commitLastDays() {
+  var el = document.getElementById("filterLastDays")
+  var raw = parseInt(el.value, 10)
+  var clamped = !isFinite(raw) ? 7 : Math.max(1, Math.min(3650, raw))
+  el.value = String(clamped)
+  return clamped
+}
+
+function syncPresetChrome() {
+  [["presetAll", "all"], ["presetToday", "today"], ["presetLastN", "lastN"]].forEach(function(pair){
+    var el = document.getElementById(pair[0])
+    var on = activeDatePreset === pair[1]
+    el.setAttribute("aria-pressed", on ? "true" : "false")
+    el.classList.toggle("active", on)
+  })
+  document.getElementById("presetLastNWrap").classList.toggle("active", activeDatePreset === "lastN")
+  syncDayNav()
+}
+
+function applyDatePreset(preset, commitInput) {
+  if (preset === "lastN") {
+    var days = commitInput ? commitLastDays() : readLastDays()
+    if (days == null) return false
+    activeDatePreset = "lastN"
+    document.getElementById("filterDateFrom").value = localDateStr(-(days - 1))
+    document.getElementById("filterDateTo").value = localDateStr(0)
+  } else if (preset === "today") {
+    activeDatePreset = "today"
+    var today = localDateStr(0)
+    document.getElementById("filterDateFrom").value = today
+    document.getElementById("filterDateTo").value = today
+  } else {
+    activeDatePreset = "all"
+    setFullDateRange()
+  }
+  syncPresetChrome()
+  return true
+}
+
 function setFullDateRange() {
-  if (RAW_DATA.length === 0) return
+  var fromEl = document.getElementById("filterDateFrom")
+  var toEl = document.getElementById("filterDateTo")
+  if (RAW_DATA.length === 0) {
+    fromEl.value = ""
+    toEl.value = ""
+    fullMinDate = ""
+    fullMaxDate = ""
+    autoMinDate = ""
+    autoMaxDate = ""
+    dateFromPinned = false
+    dateToPinned = false
+    return
+  }
   var dates = uniqueSortedDates()
   autoMinDate = dates[0]
   autoMaxDate = dates[dates.length - 1]
+  fullMinDate = autoMinDate
+  fullMaxDate = autoMaxDate
   dateFromPinned = false
   dateToPinned = false
-  document.getElementById("filterDateFrom").value = autoMinDate
-  document.getElementById("filterDateTo").value = autoMaxDate
+  fromEl.value = autoMinDate
+  toEl.value = autoMaxDate
 }
 
 function selectOptionsMatch(sel, values) {
@@ -854,34 +1112,46 @@ function rebuildSelect(sel, values, labelFn, preserve) {
   sel.value = target
 }
 
+function recordProvider(r) { return r.providerId || "unknown" }
+
 function populateFilters(preserve) {
   var sessionSet = new Set()
   var modelSet = new Set()
   var producerSet = new Set()
+  var providerSet = new Set()
   var dateSet = new Set()
   for (var i = 0; i < RAW_DATA.length; i++) {
     var r = RAW_DATA[i]
     if (r.rootSessionId) sessionSet.add(r.rootSessionId)
     if (r.modelId) modelSet.add(r.modelId)
     producerSet.add(r.producer || "unknown")
+    providerSet.add(recordProvider(r))
     dateSet.add(r.created.slice(0, 10))
   }
   var sessions = Array.from(sessionSet).sort()
   var models = Array.from(modelSet).sort()
   var producers = Array.from(producerSet).sort()
+  var providers = Array.from(providerSet).sort()
   rebuildSelect(document.getElementById("filterSession"), sessions, shortSession, preserve)
   rebuildSelect(document.getElementById("filterModel"), models, null, preserve)
   rebuildSelect(document.getElementById("filterProducer"), producers, null, preserve)
-  if (RAW_DATA.length > 0) {
+  rebuildSelect(document.getElementById("filterProvider"), providers, null, preserve)
+  var sortedDates = Array.from(dateSet).sort()
+  if (preserve && (activeDatePreset === "today" || activeDatePreset === "lastN")) {
+    if (sortedDates.length > 0) {
+      fullMinDate = sortedDates[0]
+      fullMaxDate = sortedDates[sortedDates.length - 1]
+    }
+    applyDatePreset(activeDatePreset, false)
+  } else if (RAW_DATA.length > 0) {
     if (!preserve) {
-      setFullDateRange()
-    } else {
-      var dates = Array.from(dateSet).sort()
-      if (dates.length > 0) {
-        var newMin = dates[0]
-        var newMax = dates[dates.length - 1]
-        var fromEl = document.getElementById("filterDateFrom")
-        var toEl = document.getElementById("filterDateTo")
+      applyDatePreset("all", false)
+    } else if (sortedDates.length > 0) {
+      var newMin = sortedDates[0]
+      var newMax = sortedDates[sortedDates.length - 1]
+      var fromEl = document.getElementById("filterDateFrom")
+      var toEl = document.getElementById("filterDateTo")
+      if (activeDatePreset !== "day") {
         if (fromEl.value && fromEl.value !== autoMinDate) dateFromPinned = true
         if (toEl.value && toEl.value !== autoMaxDate) dateToPinned = true
         if (!dateFromPinned || !fromEl.value) {
@@ -893,48 +1163,275 @@ function populateFilters(preserve) {
           autoMaxDate = newMax
         }
       }
+      fullMinDate = newMin
+      fullMaxDate = newMax
+      syncPresetChrome()
     }
   } else {
+    fullMinDate = ""
+    fullMaxDate = ""
     autoMinDate = ""
     autoMaxDate = ""
     if (!dateFromPinned) document.getElementById("filterDateFrom").value = ""
     if (!dateToPinned) document.getElementById("filterDateTo").value = ""
+    syncPresetChrome()
   }
 }
 
-function readFilters() {
+function getFilterCriteria() {
   return {
-    dateFrom: document.getElementById("filterDateFrom").value,
-    dateTo: document.getElementById("filterDateTo").value,
-    session: document.getElementById("filterSession").value,
-    scope: document.getElementById("filterScope").value,
-    producer: document.getElementById("filterProducer").value,
-    model: document.getElementById("filterModel").value,
-    query: document.getElementById("filterSearch").value.toLowerCase()
+    df: document.getElementById("filterDateFrom").value,
+    dt: document.getElementById("filterDateTo").value,
+    sess: document.getElementById("filterSession").value,
+    sc: document.getElementById("filterScope").value,
+    prod: document.getElementById("filterProducer").value,
+    prov: document.getElementById("filterProvider").value,
+    mdl: document.getElementById("filterModel").value,
+    q: document.getElementById("filterSearch").value.toLowerCase()
   }
 }
 
-function recordMatchesFilters(r, f) {
-  var d = r.created.slice(0, 10)
-  if (f.dateFrom && d < f.dateFrom) return false
-  if (f.dateTo && d > f.dateTo) return false
-  if (f.session !== "all" && r.rootSessionId !== f.session) return false
-  if (f.scope !== "all" && r.scope !== f.scope) return false
-  if (f.producer !== "all" && (r.producer || "unknown") !== f.producer) return false
-  if (f.model !== "all" && r.modelId !== f.model) return false
-  if (f.query) {
+function matchesNonDateFilters(r, f) {
+  if (f.sess!=="all" && r.rootSessionId!==f.sess) return false
+  if (f.sc!=="all" && r.scope!==f.sc) return false
+  if (f.prod!=="all" && (r.producer||"unknown")!==f.prod) return false
+  if (f.prov!=="all" && recordProvider(r)!==f.prov) return false
+  if (f.mdl!=="all" && r.modelId!==f.mdl) return false
+  if (f.q) {
     var mk = (r.messageKey || "").toLowerCase()
     var rs = (r.rootSessionId || "").toLowerCase()
     var sid = (r.sessionId || "").toLowerCase()
     var mid = (r.modelId || "").toLowerCase()
-    if (mk.indexOf(f.query) === -1 && rs.indexOf(f.query) === -1 && sid.indexOf(f.query) === -1 && mid.indexOf(f.query) === -1) return false
+    var pid = recordProvider(r).toLowerCase()
+    if (mk.indexOf(f.q)===-1 && rs.indexOf(f.q)===-1 && sid.indexOf(f.q)===-1 && mid.indexOf(f.q)===-1 && pid.indexOf(f.q)===-1) return false
   }
   return true
 }
 
+function getHeatmapBaseData() {
+  var f = getFilterCriteria()
+  return RAW_DATA.filter(function(r){ return matchesNonDateFilters(r, f) })
+}
+
 function getFilteredData() {
-  var f = readFilters()
-  return RAW_DATA.filter(function(r){ return recordMatchesFilters(r, f) })
+  var f = getFilterCriteria()
+  return RAW_DATA.filter(function(r){
+    var d = r.created.slice(0,10)
+    if (f.df && d<f.df) return false
+    if (f.dt && d>f.dt) return false
+    return matchesNonDateFilters(r, f)
+  })
+}
+
+var HM_MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+var HM_WEEKS = 53
+var HM_METRICS = [
+  ["hmMetricTokens", "tokens"],
+  ["hmMetricCalls", "calls"],
+  ["hmMetricCost", "cost"],
+  ["hmMetricHit", "hit"]
+]
+var HM_METRIC_SPEC = {
+  tokens: { value: function(s){ return s.tokens }, legend: ["Less", "More"] },
+  calls: { value: function(s){ return s.calls }, legend: ["Less", "More"] },
+  cost: { value: function(s){ return s.cost }, legend: ["Less", "More"], extraMeta: function(t){ return fmtCost(t.cost) } },
+  hit: {
+    value: null,
+    legend: ["&le;50%", "&gt;90%"],
+    prefixLegend: "No hit data",
+    extraMeta: function(t){ return t.hitCount > 0 ? "Avg hit " + (t.hitSum / t.hitCount).toFixed(1) + "%" : "" }
+  }
+}
+var heatmapMetric = "tokens"
+
+function syncHeatmapMetricChrome() {
+  HM_METRICS.forEach(function(pair){
+    var el = document.getElementById(pair[0])
+    if (!el) return
+    var on = heatmapMetric === pair[1]
+    el.setAttribute("aria-pressed", on ? "true" : "false")
+    el.classList.toggle("active", on)
+  })
+}
+
+function heatmapAnchorEnd() {
+  var today = localDateStr(0)
+  if (RAW_DATA.length === 0 || !fullMaxDate) return today
+  if (fullMaxDate >= shiftDateStr(today, -30)) {
+    return fullMaxDate > today ? fullMaxDate : today
+  }
+  return fullMaxDate
+}
+
+function heatmapHitLevel(stat) {
+  if (!stat || stat.hitCount === 0) return 0
+  var avg = stat.hitSum / stat.hitCount
+  if (avg > 90) return 4
+  if (avg > 70) return 3
+  if (avg > 50) return 2
+  return 1
+}
+
+function renderHeatmapLegend(el) {
+  if (!el) return
+  var spec = HM_METRIC_SPEC[heatmapMetric] || HM_METRIC_SPEC.tokens
+  el.setAttribute("data-mode", heatmapMetric)
+  var swatches = [0,1,2,3,4].map(function(l){ return '<span class="hm-swatch" data-level="'+l+'"></span>' })
+  var prefix = spec.prefixLegend
+    ? '<span>'+spec.prefixLegend+'</span>'+swatches[0]+'<span>'+spec.legend[0]+'</span>'+swatches.slice(1).join("")
+    : '<span>'+spec.legend[0]+'</span>'+swatches.join("")
+  el.innerHTML = prefix + '<span>'+spec.legend[1]+'</span>'
+}
+
+function renderHeatmap(baseData) {
+  syncHeatmapMetricChrome()
+  var gridEl = document.getElementById("heatmapGrid")
+  var metaEl = document.getElementById("heatmapMeta")
+  var legendEl = document.getElementById("heatmapLegend")
+  if (!gridEl) return
+
+  var focusedDate = null
+  var activeEl = typeof document.activeElement !== "undefined" ? document.activeElement : null
+  if (activeEl && activeEl.getAttribute && activeEl.classList && activeEl.classList.contains("hm-cell")) {
+    focusedDate = activeEl.getAttribute("data-date")
+  }
+  if (typeof hideTip === "function") hideTip()
+
+  var anchorEnd = heatmapAnchorEnd()
+  var endDow = parseLocalDate(anchorEnd).getDay()
+  var lastWeekSun = shiftDateStr(anchorEnd, -endDow)
+  var startDate = shiftDateStr(lastWeekSun, -(HM_WEEKS - 1) * 7)
+
+  var byDay = {}
+  var totals = { activeDays:0, calls:0, tokens:0, cost:0, hitSum:0, hitCount:0 }
+  baseData.forEach(function(r){
+    var d = r.created.slice(0, 10)
+    if (d < startDate || d > anchorEnd) return
+    if (!byDay[d]) { byDay[d] = { calls:0, tokens:0, cost:0, hitSum:0, hitCount:0 }; totals.activeDays++ }
+    var s = byDay[d]
+    var tok = totalTokens(r)
+    var cst = costOf(r)
+    s.calls += 1
+    s.tokens += tok
+    s.cost += cst
+    totals.calls += 1
+    totals.tokens += tok
+    totals.cost += cst
+    if (!r.skippedForHit && r.hitPercent != null) {
+      s.hitSum += r.hitPercent
+      s.hitCount += 1
+      totals.hitSum += r.hitPercent
+      totals.hitCount += 1
+    }
+  })
+
+  var spec = HM_METRIC_SPEC[heatmapMetric] || HM_METRIC_SPEC.tokens
+  var uniqueSorted = []
+  var levelByVal = new Map()
+  var peakDay = "", peakVal = -1
+  if (spec.value) {
+    var seen = new Set()
+    Object.keys(byDay).forEach(function(d){
+      var v = spec.value(byDay[d])
+      if (v > 0 && !seen.has(v)) { seen.add(v); uniqueSorted.push(v) }
+      if (v > peakVal || (v === peakVal && d > peakDay)) { peakVal = v; peakDay = d }
+    })
+    uniqueSorted.sort(function(a, b){ return a - b })
+    for (var vi = 0; vi < uniqueSorted.length; vi++) {
+      var lvl = uniqueSorted.length === 1 ? 4 : 1 + Math.min(3, Math.floor((vi / (uniqueSorted.length - 1)) * 4))
+      levelByVal.set(uniqueSorted[vi], lvl)
+    }
+  }
+
+  var df = document.getElementById("filterDateFrom").value
+  var dt = document.getElementById("filterDateTo").value
+  var isSingleDay = !!(df && dt && df === dt && activeDatePreset !== "all")
+  var hasRangeFilter = isDateRangeFiltered()
+
+  // Single advancing Date cursor avoids ~750 Date allocations and the month lookahead loop.
+  var cursor = parseLocalDate(startDate)
+  var monthLabels = []
+  var firstMonthCols = []
+  var cellHtml = []
+  for (var col = 0; col < HM_WEEKS; col++) {
+    var colFirstMonth = null
+    for (var dow = 0; dow < 7; dow++) {
+      var dStr = fmtLocalDate(cursor)
+      cursor.setDate(cursor.getDate() + 1)
+      if (dStr > anchorEnd) continue
+      if (colFirstMonth == null && dStr.slice(8, 10) === "01") {
+        colFirstMonth = Number(dStr.slice(5, 7)) - 1
+        firstMonthCols.push(col)
+      }
+      var st = byDay[dStr]
+      var level = 0
+      if (st) {
+        level = spec.value ? (levelByVal.get(spec.value(st)) || 0) : heatmapHitLevel(st)
+      }
+      var selected = isSingleDay && dStr === df
+      var dimmed = hasRangeFilter && ((df && dStr < df) || (dt && dStr > dt))
+      var cls = "hm-cell" + (selected ? " hm-selected" : "") + (dimmed ? " hm-dim" : "")
+      var tip = dStr + " \u00b7 "
+      if (!st) {
+        tip += "No activity"
+      } else {
+        tip += fmtTokensShort(st.tokens) + " tokens \u00b7 " + st.calls + (st.calls === 1 ? " call" : " calls") + " \u00b7 " + fmtCost(st.cost)
+        if (st.hitCount > 0) tip += " \u00b7 " + (st.hitSum / st.hitCount).toFixed(1) + "% hit"
+      }
+      cellHtml.push('<button type="button" class="'+cls+'" style="grid-column:'+(col+2)+';grid-row:'+(dow+2)+'" data-date="'+dStr+'" data-level="'+level+'" data-mode="'+heatmapMetric+'" data-tip="'+esc(tip)+'" aria-label="'+esc(tip)+'" aria-pressed="'+(selected?"true":"false")+'"'+(RAW_DATA.length===0?" disabled":"")+'></button>')
+    }
+    if (colFirstMonth != null) monthLabels.push({ col: col, month: colFirstMonth })
+  }
+  if (!firstMonthCols.some(function(c){ return c <= 2 })) {
+    monthLabels.unshift({ col: 0, month: Number(startDate.slice(5, 7)) - 1 })
+  }
+
+  var out = []
+  var lastLabelCol = -10
+  for (var mi = 0; mi < monthLabels.length; mi++) {
+    var ml = monthLabels[mi]
+    if (ml.col - lastLabelCol >= 3) {
+      var span = Math.min(3, HM_WEEKS - ml.col)
+      out.push('<span class="hm-month" style="grid-column:'+(ml.col+2)+' / span '+span+';grid-row:1">'+HM_MONTHS[ml.month]+'</span>')
+      lastLabelCol = ml.col
+    }
+  }
+  ;[[3,"Mon"],[5,"Wed"],[7,"Fri"]].forEach(function(pair){
+    out.push('<span class="hm-dow" style="grid-column:1;grid-row:'+pair[0]+'">'+pair[1]+'</span>')
+  })
+  gridEl.innerHTML = out.concat(cellHtml).join("")
+
+  if (focusedDate && gridEl.querySelector) {
+    var restored = gridEl.querySelector('.hm-cell[data-date="'+focusedDate+'"]')
+    if (restored && restored.focus) restored.focus()
+  }
+
+  if (metaEl) {
+    if (totals.calls === 0) {
+      metaEl.textContent = "0 active days \u00b7 0 calls"
+    } else {
+      var summary = totals.activeDays + (totals.activeDays === 1 ? " active day" : " active days") + " \u00b7 " +
+        totals.calls + (totals.calls === 1 ? " call" : " calls") + " \u00b7 " +
+        fmtTokensShort(totals.tokens) + " tokens"
+      var extra = spec.extraMeta ? spec.extraMeta(totals) : ""
+      if (extra) summary += " \u00b7 " + extra
+      if (peakDay && spec.value) summary += " \u00b7 Peak " + peakDay
+      metaEl.textContent = summary
+    }
+  }
+  renderHeatmapLegend(legendEl)
+}
+
+function selectHeatmapDate(dateStr) {
+  if (!dateStr || RAW_DATA.length === 0) return
+  var df = document.getElementById("filterDateFrom").value
+  var dt = document.getElementById("filterDateTo").value
+  if (activeDatePreset !== "all" && df === dateStr && dt === dateStr) {
+    applyDatePreset("all", false)
+  } else {
+    setSingleDayFilter(dateStr)
+  }
+  refresh()
 }
 
 var chartTokens = null, chartHitCost = null, chartDuration = null
@@ -1220,7 +1717,39 @@ document.getElementById("detailBody").addEventListener("click", function(e){
   row.querySelector("td:first-child").innerHTML = opened ? "&#9660;" : "&#9654;"
 })
 
+function isDateRangeFiltered() {
+  if (RAW_DATA.length === 0) return false
+  var df = document.getElementById("filterDateFrom").value
+  var dt = document.getElementById("filterDateTo").value
+  if (activeDatePreset === "all") {
+    return (fullMinDate && df && df !== fullMinDate) || (fullMaxDate && dt && dt !== fullMaxDate)
+  }
+  if (activeDatePreset === "custom") {
+    if (!df && !dt) return false
+    if (fullMinDate && fullMaxDate && df === fullMinDate && dt === fullMaxDate) return false
+  }
+  return true
+}
+
+function countActiveFilters() {
+  var n = isDateRangeFiltered() ? 1 : 0
+  FACET_IDS.forEach(function(id){ if (document.getElementById(id).value !== "all") n++ })
+  if (document.getElementById("filterSearch").value.trim() !== "") n++
+  return n
+}
+
+function updateFilterChrome() {
+  var q = document.getElementById("filterSearch").value
+  document.getElementById("filterSearchClear").hidden = q.length === 0
+  var resetBtn = document.getElementById("filterReset")
+  var count = countActiveFilters()
+  resetBtn.textContent = count > 0 ? "Reset (" + count + ")" : "Reset"
+  resetBtn.setAttribute("data-active", count > 0 ? "true" : "false")
+}
+
 function refresh() {
+  updateFilterChrome()
+  renderHeatmap(getHeatmapBaseData())
   var data = getFilteredData()
   renderSummary(data)
   renderModelMix(data)
@@ -1235,27 +1764,142 @@ function refresh() {
   renderDetailTable(data)
 }
 
+function clearSearch() {
+  clearTimeout(searchTimer)
+  var el = document.getElementById("filterSearch")
+  if (el.value === "") return
+  el.value = ""
+  refresh()
+}
+
+function onManualDateChange(which) {
+  var fromVal = document.getElementById("filterDateFrom").value
+  var toVal = document.getElementById("filterDateTo").value
+  if (activeDatePreset === "day" || activeDatePreset === "today" || activeDatePreset === "lastN") {
+    dateFromPinned = !!fromVal
+    dateToPinned = !!toVal
+  } else {
+    if (which === "from") dateFromPinned = !!fromVal
+    if (which === "to") dateToPinned = !!toVal
+  }
+  activeDatePreset = (!fromVal && !toVal) ? "all" : "custom"
+  syncPresetChrome()
+  refresh()
+}
+
+function activateLastN() {
+  if (activeDatePreset === "lastN") return
+  applyDatePreset("lastN", true)
+  refresh()
+}
+
+function setSingleDayFilter(dateStr) {
+  if (dateStr === localDateStr(0)) {
+    applyDatePreset("today", false)
+  } else {
+    activeDatePreset = "day"
+    document.getElementById("filterDateFrom").value = dateStr
+    document.getElementById("filterDateTo").value = dateStr
+    syncPresetChrome()
+  }
+}
+
+function stepDay(delta) {
+  var targets = dayStepTargets()
+  var target = delta < 0 ? targets.prev : targets.next
+  if (!target) return
+  setSingleDayFilter(target)
+  refresh()
+}
+
 var searchTimer = null
 document.getElementById("toggleStack").addEventListener("change", refresh)
-document.getElementById("filterDateFrom").addEventListener("change", function(){ dateFromPinned = true; refresh() })
-document.getElementById("filterDateTo").addEventListener("change", function(){ dateToPinned = true; refresh() })
-document.getElementById("filterSession").addEventListener("change", refresh)
-document.getElementById("filterScope").addEventListener("change", refresh)
-document.getElementById("filterProducer").addEventListener("change", refresh)
-document.getElementById("filterModel").addEventListener("change", refresh)
+document.getElementById("filterDateFrom").addEventListener("change", function(){ onManualDateChange("from") })
+document.getElementById("filterDateTo").addEventListener("change", function(){ onManualDateChange("to") })
+document.getElementById("presetAll").addEventListener("click", function(){ applyDatePreset("all", false); refresh() })
+document.getElementById("dayPrev").addEventListener("click", function(){ stepDay(-1) })
+document.getElementById("presetToday").addEventListener("click", function(){ applyDatePreset("today", false); refresh() })
+document.getElementById("dayNext").addEventListener("click", function(){ stepDay(1) })
+document.getElementById("presetLastN").addEventListener("click", activateLastN)
+document.getElementById("presetLastNWrap").addEventListener("click", function(e){
+  if (e && e.target === document.getElementById("filterLastDays")) return
+  activateLastN()
+})
+document.getElementById("filterLastDays").addEventListener("focus", activateLastN)
+document.getElementById("filterLastDays").addEventListener("click", activateLastN)
+document.getElementById("filterLastDays").addEventListener("input", function(){
+  if (applyDatePreset("lastN", false)) refresh()
+})
+document.getElementById("filterLastDays").addEventListener("change", function(){
+  applyDatePreset("lastN", true)
+  refresh()
+})
+FACET_IDS.forEach(function(id){ document.getElementById(id).addEventListener("change", refresh) })
 document.getElementById("filterSearch").addEventListener("input", function(){
+  updateFilterChrome()
   clearTimeout(searchTimer)
   searchTimer = setTimeout(refresh, 200)
 })
+document.getElementById("filterSearch").addEventListener("keydown", function(e){
+  if (e && e.key === "Escape") clearSearch()
+})
+document.getElementById("filterSearchClear").addEventListener("click", clearSearch)
 document.getElementById("pageSize").addEventListener("change", refresh)
+HM_METRICS.forEach(function(pair){
+  var btn = document.getElementById(pair[0])
+  if (!btn) return
+  btn.addEventListener("click", function(){
+    if (heatmapMetric === pair[1]) return
+    heatmapMetric = pair[1]
+    renderHeatmap(getHeatmapBaseData())
+  })
+})
+function heatmapCellFromTarget(node) {
+  return node && node.closest ? node.closest(".hm-cell") : null
+}
 
+var heatmapGridEl = document.getElementById("heatmapGrid")
+if (heatmapGridEl) {
+  heatmapGridEl.addEventListener("click", function(e){
+    var cell = heatmapCellFromTarget(e && e.target)
+    if (!cell) return
+    var d = cell.getAttribute("data-date")
+    if (d) selectHeatmapDate(d)
+  })
+  heatmapGridEl.addEventListener("mouseover", function(e){
+    var cell = heatmapCellFromTarget(e && e.target)
+    if (cell) showTip(cell, e.clientX, e.clientY)
+  })
+  heatmapGridEl.addEventListener("mousemove", function(e){
+    var cell = heatmapCellFromTarget(e && e.target)
+    if (cell) showTip(cell, e.clientX, e.clientY)
+    else hideTip()
+  })
+  heatmapGridEl.addEventListener("mouseout", function(e){
+    if (!heatmapCellFromTarget(e && e.relatedTarget)) hideTip()
+  })
+  heatmapGridEl.addEventListener("focusin", function(e){
+    var cell = heatmapCellFromTarget(e && e.target)
+    if (cell && cell.getBoundingClientRect) {
+      var r = cell.getBoundingClientRect()
+      showTip(cell, r.left, r.bottom)
+    }
+  })
+  heatmapGridEl.addEventListener("focusout", hideTip)
+}
+
+var TIP_MAX_WIDTH = 360
+var TIP_VIEWPORT_PAD = 16
 var tipEl = document.createElement("div")
 tipEl.className = "tip-box"
 document.body.appendChild(tipEl)
 function showTip(el, x, y) {
   tipEl.textContent = el.getAttribute("data-tip")
   tipEl.style.display = "block"
-  tipEl.style.left = x + "px"
+  var maxLeft = (typeof window !== "undefined" && window.innerWidth)
+    ? Math.max(8, window.innerWidth - TIP_MAX_WIDTH - TIP_VIEWPORT_PAD)
+    : x
+  tipEl.style.left = Math.min(x, maxLeft) + "px"
   tipEl.style.top = (y + 14) + "px"
 }
 function hideTip() { tipEl.style.display = "none" }
@@ -1271,12 +1915,10 @@ document.querySelectorAll(".tip-trigger").forEach(function(el){
 })
 
 document.getElementById("filterReset").addEventListener("click", function(){
-  document.getElementById("filterSession").value = "all"
-  document.getElementById("filterScope").value = "all"
-  document.getElementById("filterProducer").value = "all"
-  document.getElementById("filterModel").value = "all"
+  FACET_IDS.forEach(function(id){ document.getElementById(id).value = "all" })
   document.getElementById("filterSearch").value = ""
-  setFullDateRange()
+  document.getElementById("filterLastDays").value = "7"
+  applyDatePreset("all", false)
   refresh()
 })
 
@@ -1370,9 +2012,9 @@ if (LIVE_MODE) {
         refresh()
         return
       }
-      var f = readFilters()
+      var f = getFilterCriteria()
       for (var i = 0; i < merged.added.length; i++) {
-        if (recordMatchesFilters(merged.added[i], f)) {
+        if (matchesNonDateFilters(merged.added[i], f)) {
           refresh()
           return
         }
