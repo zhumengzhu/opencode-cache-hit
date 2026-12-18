@@ -17,16 +17,19 @@ export function recomputeSubAgentCost(
   if (sub.created === undefined) return null
   const input = sub.input
   const output = sub.output
+  const reasoning = sub.reasoning
   const cacheRead = sub.cacheRead
   const cacheWrite = sub.cacheWrite
-  if (input + output + cacheRead + cacheWrite === 0) return null
+  if (input + output + reasoning + cacheRead + cacheWrite === 0) return null
   const resolved = resolveModelCost(providers, sub.providerID, sub.model, {
     now: sub.created,
     contextTokens: input + cacheRead,
     rules,
   })
   if (!resolved) return null
-  return resolved.explicit ? billingCost(resolved.rates, input, output, cacheRead, cacheWrite) : null
+  return resolved.explicit
+    ? billingCost(resolved.rates, input, output, cacheRead, cacheWrite, reasoning)
+    : null
 }
 
 /**
@@ -40,6 +43,7 @@ export function recomputeRecordCost(
     created?: string
     input?: number
     output?: number
+    reasoning?: number
     cacheRead?: number
     cacheWrite?: number
   },
@@ -52,9 +56,10 @@ export function recomputeRecordCost(
   if (!Number.isFinite(created ?? 0)) return null
   const input = record.input ?? 0
   const output = record.output ?? 0
+  const reasoning = record.reasoning ?? 0
   const cacheRead = record.cacheRead ?? 0
   const cacheWrite = record.cacheWrite ?? 0
-  if (input + output + cacheRead + cacheWrite === 0) return null
+  if (input + output + reasoning + cacheRead + cacheWrite === 0) return null
 
   const byId = record.providerId
     ? resolveModelCost(providers, record.providerId, modelId, {
@@ -78,5 +83,7 @@ export function recomputeRecordCost(
       return null
     })()
   if (!resolved) return null
-  return resolved.explicit ? billingCost(resolved.rates, input, output, cacheRead, cacheWrite) : null
+  return resolved.explicit
+    ? billingCost(resolved.rates, input, output, cacheRead, cacheWrite, reasoning)
+    : null
 }

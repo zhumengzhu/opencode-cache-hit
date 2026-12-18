@@ -441,4 +441,59 @@ describe("createTimelineCollector (event-driven)", () => {
     expect(appended).toHaveLength(1)
     expect(appended[0].cost).toBe(0.42)
   })
+
+  test("bills reasoning tokens at output rate in dynamicPricing fallback including reasoning-only turns", async () => {
+    const appended: LlmCallRecord[] = []
+    const rules: DynamicPricingConfig = {
+      enabled: true,
+      timezone: "Asia/Shanghai",
+      schedule: DEFAULT_SCHEDULE,
+      contextThreshold: 200_000,
+      providers: {
+        acp: {
+          models: {
+            "gemini-4-*": {
+              cost: { input: 1.5, output: 7.5, cache: { read: 0.075, write: 0 } },
+            },
+          },
+        },
+      },
+    }
+    const c = createTimelineCollector({
+      getConfig: () => ({ ...DEFAULT_TIMELINE, enabled: true }),
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      firstPartTime: createFirstPartTimeTracker(),
+      toolTiming: createToolTimingTracker(),
+      getDynamicPricing: () => rules,
+      getProviders: () => [],
+      append: async (_p, rec) => {
+        appended.push(rec)
+      },
+    })
+    c.handleMessage(
+      "root1",
+      msg({
+        id: "r1",
+        providerID: "acp",
+        modelID: "gemini-4-hydrogen",
+        cost: 0,
+        tokens: { input: 79_222, output: 7_572, reasoning: 3_270, cache: { read: 436_047, write: 0 } },
+      }),
+    )
+    c.handleMessage(
+      "root1",
+      msg({
+        id: "r2",
+        providerID: "acp",
+        modelID: "gemini-4-hydrogen",
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 100_000, cache: { read: 0, write: 0 } },
+      }),
+    )
+    await new Promise((r) => setTimeout(r, 50))
+    expect(appended).toHaveLength(2)
+    expect(appended[0].cost).toBeCloseTo(0.232851525, 10)
+    expect(appended[1].cost).toBeCloseTo(0.75, 10)
+  })
 })

@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test"
+import { billingCost } from "../src/dynamic-pricing/context.ts"
 import { recomputeSubAgentCost, recomputeRecordCost } from "../src/dynamic-pricing/recompute.ts"
 import { normalizeDynamicPricingConfig } from "../src/plugin-config.ts"
 import type { ProviderInfo } from "../src/types.ts"
@@ -89,6 +90,22 @@ describe("recomputeSubAgentCost", () => {
     }
     expect(recomputeSubAgentCost(sub, PROVIDERS, RULES)).toBeNull()
   })
+  test("bills sub-agent reasoning tokens at output rate including reasoning-only summaries", () => {
+    const sub = {
+      id: "s1",
+      model: "deepseek/deepseek-v4-flash",
+      providerID: "deepseek",
+      cost: 0,
+      input: 0,
+      output: 0,
+      reasoning: 20_000,
+      cacheRead: 0,
+      cacheWrite: 0,
+      created: bjt(2026, 8, 10, 22, 0), // offpeak -> output rate 0.5
+    }
+    const cost = recomputeSubAgentCost(sub, PROVIDERS, RULES)
+    expect(cost).toBeCloseTo(0.01, 10)
+  })
 })
 
 describe("recomputeRecordCost", () => {
@@ -135,6 +152,55 @@ describe("recomputeRecordCost", () => {
     expect(recomputeRecordCost({ modelId: "nope", created: "2026-08-10T22:00:00+08:00", input: 100 }, PROVIDERS, RULES)).toBeNull()
     expect(recomputeRecordCost({ modelId: "", created: "2026-08-10T22:00:00+08:00" }, PROVIDERS, RULES)).toBeNull()
     expect(recomputeRecordCost({ modelId: "deepseek/deepseek-v4-flash", created: "bad" }, PROVIDERS, RULES)).toBeNull()
+  })
+  test("bills record reasoning tokens at output rate (production 2026-12-01 record + reasoning-only + omission)", () => {
+    const acpRules = {
+      ...RULES,
+      providers: {
+        acp: {
+          models: {
+            "gemini-4-*": {
+              cost: { input: 1.5, output: 7.5, cache: { read: 0.075, write: 0 } },
+            },
+          },
+        },
+      },
+    }
+    const prodCost = recomputeRecordCost(
+      {
+        modelId: "gemini-4-hydrogen",
+        providerId: "acp",
+        created: "2026-12-01T12:00:00+08:00",
+        input: 79_222,
+        output: 7_572,
+        reasoning: 3_270,
+        cacheRead: 436_047,
+        cacheWrite: 0,
+      },
+      PROVIDERS,
+      acpRules,
+    )
+    expect(prodCost).toBeCloseTo(0.232851525, 10)
+
+    const reasoningOnlyCost = recomputeRecordCost(
+      {
+        modelId: "gemini-4-hydrogen",
+        providerId: "acp",
+        created: "2026-12-01T12:00:00+08:00",
+        input: 0,
+        output: 0,
+        reasoning: 100_000,
+        cacheRead: 0,
+        cacheWrite: 0,
+      },
+      PROVIDERS,
+      acpRules,
+    )
+    expect(reasoningOnlyCost).toBeCloseTo(0.75, 10)
+
+    const rates = { input: 1.5, output: 7.5, cache: { read: 0.075, write: 0 } }
+    expect(billingCost(rates, 100_000, 10_000, 0, 0)).toBeCloseTo(0.225, 10)
+    expect(billingCost(rates, 100_000, 10_000, 0, 0, 20_000)).toBeCloseTo(0.375, 10)
   })
 })
 

@@ -194,6 +194,28 @@ describe("computeSessionPricing", () => {
     expect(result.counted).toBe(0)
     expect(result.unpriced).toBe(1)
   })
+
+  test("bills reasoning tokens at output rate including reasoning-only turns", () => {
+    // Anthropic claude-sonnet-4: input=3, output=15, cache.read=0.3, cache.write=3.75 per 1M
+    const result = computeSessionPricing([
+      {
+        role: "assistant",
+        providerID: "anthropic",
+        modelID: "claude-sonnet-4-20250514",
+        tokens: { input: 1_000_000, output: 100_000, reasoning: 200_000 },
+      },
+      {
+        role: "assistant",
+        providerID: "anthropic",
+        modelID: "claude-sonnet-4-20250514",
+        tokens: { input: 0, output: 0, reasoning: 100_000 },
+      },
+    ], MOCK_PROVIDERS)
+    // Turn 1: 3 + (0.1 + 0.2) * 15 = 7.5
+    // Turn 2: 0.1 * 15 = 1.5
+    expect(result.counted).toBe(2)
+    expect(result.cost).toBeCloseTo(9.0, 10)
+  })
 })
 
 describe("resolveShownSessionCost", () => {
