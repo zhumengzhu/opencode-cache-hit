@@ -27,9 +27,13 @@ import {
 import { loadPluginConfig } from "../src/load-config.ts"
 import { recomputeRecordCost } from "../src/dynamic-pricing/recompute.ts"
 import type { DynamicPricingConfig } from "../src/dynamic-pricing/types.ts"
+import type { PluginConfig } from "../src/plugin-config.ts"
 import type { LlmCallRecord } from "../src/timeline/types.ts"
 import type { ProviderInfo } from "../src/types.ts"
 import { parseJsonc } from "../src/jsonc.ts"
+import { createDashboardFetch, startDashboardServer } from "./timeline-dashboard/serve.ts"
+
+export { createDashboardFetch, startDashboardServer }
 
 function parseProviderCost(c: Record<string, unknown>): ProviderInfo["models"][string]["cost"] {
   const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0)
@@ -123,6 +127,7 @@ function timestampSuffix(): string {
 export type ParsedArgs = {
   patterns: string[]
   output: string
+  outputExplicit: boolean
   open: boolean
   serve: boolean
   host: string
@@ -138,45 +143,80 @@ const USAGE =
   "  --port N      port for --serve (default: 8787; 0 for an ephemeral port)\n" +
   "  --host ADDR   bind address for --serve (default: 127.0.0.1)"
 
+function splitFlagValue(arg: string): [string, string | undefined] {
+  const eq = arg.indexOf("=")
+  return eq === -1 ? [arg, undefined] : [arg.slice(0, eq), arg.slice(eq + 1)]
+}
+
+function validateHost(host: string): string {
+  if (!host || /[\s/?#@]/.test(host)) {
+    throw new Error(`--host invalid address: ${host || "(empty)"}`)
+  }
+  return host
+}
+
 export function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = []
   let output = `/tmp/timeline-dashboard-${timestampSuffix()}.html`
+  let outputExplicit = false
   let open = false
   let serve = false
   let host = "127.0.0.1"
   let port = 8787
   let help = false
+
+  for (const a of argv) {
+    if (a === "--") break
+    if (a === "-h" || a === "--help") {
+      return { patterns: positional, output, outputExplicit, open, serve, host, port, help: true }
+    }
+  }
+
+  let afterDash = false
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === "-o" || a === "--output") {
+    const raw = argv[i]
+    if (afterDash) {
+      positional.push(raw)
+      continue
+    }
+    if (raw === "--") {
+      afterDash = true
+      continue
+    }
+    const [flag, inlineVal] = splitFlagValue(raw)
+    const takeValue = (errMsg: string): string => {
+      if (inlineVal !== undefined) {
+        if (!inlineVal) throw new Error(errMsg)
+        return inlineVal
+      }
       const next = argv[++i]
-      if (!next) throw new Error("-o/--output requires a path")
-      output = next
-    } else if (a === "--open") {
+      if (!next || next.startsWith("-")) throw new Error(errMsg)
+      return next
+    }
+    if (flag === "-o" || flag === "--output") {
+      output = takeValue("-o/--output requires a path")
+      outputExplicit = true
+    } else if (flag === "--open" && inlineVal === undefined) {
       open = true
-    } else if (a === "--serve") {
+    } else if (flag === "--serve" && inlineVal === undefined) {
       serve = true
-    } else if (a === "--port") {
-      const next = argv[++i]
+    } else if (flag === "--port") {
+      const next = inlineVal !== undefined ? inlineVal : argv[++i]
       if (!next || !/^\d+$/.test(next)) throw new Error("--port requires an integer between 0 and 65535")
       const n = Number(next)
       if (!Number.isInteger(n) || n < 0 || n > 65535) {
         throw new Error("--port requires an integer between 0 and 65535")
       }
       port = n
-    } else if (a === "--host") {
-      const next = argv[++i]
-      if (!next) throw new Error("--host requires an address")
-      host = next
-    } else if (a === "-h" || a === "--help") {
-      help = true
-    } else if (a.startsWith("-")) {
-      throw new Error(`unknown option ${a}`)
+    } else if (flag === "--host") {
+      host = validateHost(takeValue("--host requires an address"))
+    } else if (raw.startsWith("-")) {
+      throw new Error(`unknown option ${raw}`)
     } else {
-      positional.push(a)
+      positional.push(raw)
     }
   }
-  return { patterns: positional, output, open, serve, host, port, help }
+  return { patterns: positional, output, outputExplicit, open, serve, host, port, help }
 }
 
 function expandUserPath(p: string): string {
@@ -215,7 +255,7 @@ export async function expandPattern(pattern: string): Promise<string[]> {
   return out.sort()
 }
 
-async function resolveInputPaths(patterns: string[]): Promise<string[]> {
+export async function resolveInputPaths(patterns: string[]): Promise<string[]> {
   if (patterns.length > 0) {
     const paths: string[] = []
     for (const pat of patterns) {
@@ -231,7 +271,7 @@ async function resolveInputPaths(patterns: string[]): Promise<string[]> {
     .map((f) => resolve(logDir, f))
 }
 
-function isValidRecord(v: unknown): v is LlmCallRecord {
+export function isValidRecord(v: unknown): v is LlmCallRecord {
   if (!v || typeof v !== "object") return false
   const r = v as Record<string, unknown>
   if (r.schema !== 1) return false
@@ -248,12 +288,63 @@ function isValidRecord(v: unknown): v is LlmCallRecord {
   return true
 }
 
-function sortKey(r: LlmCallRecord): number {
+export function sortKey(r: LlmCallRecord): number {
   const ts = r.completedAt ?? r.created
   return new Date(ts).getTime() || 0
 }
 
-export async function loadRecords(paths: string[]): Promise<LlmCallRecord[]> {
+/** Merge one parsed record into `records`/`indexByKey` using the newest complete record per `messageKey`. */
+export function mergeRecordInto(
+  records: LlmCallRecord[],
+  indexByKey: Map<string, number>,
+  parsed: LlmCallRecord,
+): "inserted" | "updated" | "ignored" {
+  const key = typeof parsed.messageKey === "string" ? parsed.messageKey : ""
+  if (key) {
+    const prevIdx = indexByKey.get(key)
+    if (prevIdx !== undefined) {
+      // Same message logged repeatedly (mid-stream flushes with flushIncomplete): keep the
+      // newest by recordedAt — parsed, since the strings carry local offsets and paths sort
+      // oldest rotation backups last — but never let an incomplete one replace a complete one.
+      const prev = records[prevIdx]
+      if (prev.isComplete && !parsed.isComplete) return "ignored"
+      const at = Date.parse(typeof parsed.recordedAt === "string" ? parsed.recordedAt : "") || 0
+      const prevAt = Date.parse(typeof prev.recordedAt === "string" ? prev.recordedAt : "") || 0
+      if (at < prevAt) return "ignored"
+      records[prevIdx] = parsed
+      return "updated"
+    }
+    indexByKey.set(key, records.length)
+  }
+  records.push(parsed)
+  return "inserted"
+}
+
+export function parseRecordLines(
+  text: string,
+  records: LlmCallRecord[],
+  indexByKey: Map<string, number>,
+): { skippedInvalid: number; skippedMalformed: number } {
+  let skippedInvalid = 0
+  let skippedMalformed = 0
+  for (const line of text.split("\n")) {
+    const s = line.trim()
+    if (!s) continue
+    try {
+      const parsed: unknown = JSON.parse(s)
+      if (!isValidRecord(parsed)) {
+        skippedInvalid++
+        continue
+      }
+      mergeRecordInto(records, indexByKey, parsed)
+    } catch {
+      skippedMalformed++
+    }
+  }
+  return { skippedInvalid, skippedMalformed }
+}
+
+export async function loadRecords(paths: string[], options?: { quiet?: boolean }): Promise<LlmCallRecord[]> {
   const records: LlmCallRecord[] = []
   const indexByKey = new Map<string, number>()
   let skippedInvalid = 0
@@ -261,39 +352,11 @@ export async function loadRecords(paths: string[]): Promise<LlmCallRecord[]> {
   for (const p of paths) {
     if (!existsSync(p)) continue
     const text = await Bun.file(p).text()
-    for (const line of text.split("\n")) {
-      const s = line.trim()
-      if (!s) continue
-      try {
-        const parsed: unknown = JSON.parse(s)
-        if (!isValidRecord(parsed)) {
-          skippedInvalid++
-          continue
-        }
-        const key = typeof parsed.messageKey === "string" ? parsed.messageKey : ""
-        if (key) {
-          const prevIdx = indexByKey.get(key)
-          if (prevIdx !== undefined) {
-            // Same message logged repeatedly (mid-stream flushes with flushIncomplete): keep the
-            // newest by recordedAt — parsed, since the strings carry local offsets and paths sort
-            // oldest rotation backups last — but never let an incomplete one replace a complete one.
-            const prev = records[prevIdx]
-            if (prev.isComplete && !parsed.isComplete) continue
-            const at = Date.parse(typeof parsed.recordedAt === "string" ? parsed.recordedAt : "") || 0
-            const prevAt = Date.parse(typeof prev.recordedAt === "string" ? prev.recordedAt : "") || 0
-            if (at < prevAt) continue
-            records[prevIdx] = parsed
-            continue
-          }
-          indexByKey.set(key, records.length)
-        }
-        records.push(parsed)
-      } catch {
-        skippedMalformed++
-      }
-    }
+    const res = parseRecordLines(text, records, indexByKey)
+    skippedInvalid += res.skippedInvalid
+    skippedMalformed += res.skippedMalformed
   }
-  if (skippedInvalid > 0 || skippedMalformed > 0) {
+  if (!options?.quiet && (skippedInvalid > 0 || skippedMalformed > 0)) {
     console.error(
       `skipped ${skippedInvalid} invalid record(s) and ${skippedMalformed} unparseable line(s)`,
     )
@@ -319,11 +382,13 @@ function embedJson(json: string): string {
 export function genHTML(
   data: LlmCallRecord[],
   cost: CostDisplayEmbed,
-  options?: { live?: boolean },
+  options?: { live?: boolean; initialEtag?: string; initialCursor?: string },
 ): string {
   const live = options?.live === true
   const jsonData = embedJson(JSON.stringify(data))
   const jsonCost = embedJson(JSON.stringify(cost))
+  const jsonInitialEtag = embedJson(JSON.stringify(options?.initialEtag ?? null))
+  const jsonInitialCursor = embedJson(JSON.stringify(options?.initialCursor ?? null))
   const liveBarHtml = live
     ? `<div class="live-bar" id="liveBar">
   <button type="button" id="btnRefresh">Refresh</button>
@@ -338,7 +403,7 @@ export function genHTML(
 </div>`
     : ""
 
-  const parts = `<!DOCTYPE html>
+  let template = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -491,6 +556,8 @@ tr:hover td{background:#1c2128}
 <script>
 var RAW_DATA = TMPL_DATA
 var LIVE_MODE = TMPL_LIVE_MODE
+var INITIAL_ETAG = TMPL_INITIAL_ETAG
+var INITIAL_CURSOR = TMPL_INITIAL_CURSOR
 var EXPAND_FIELDS = ["schema","producer","recordedAt","sessionId","rootSessionId","scope","messageKey","modelId","created","completedAt","durationMs","isComplete","input","output","reasoning","cacheRead","cacheWrite","cost","hitPercent","skippedForHit","skippedForMetrics","ttftMs","ttftSource","tps","tpot","itlP50","itlP90","itlCount","finish","toolDurations"]
 
 function fmtTtft(ms) { if (ms == null) return "-"; return ms < 1000 ? ms + "ms" : (ms / 1000).toFixed(1) + "s" }
@@ -622,22 +689,46 @@ function updateSubtitle(data) {
     (models.length?", "+models.join(", "):"")
 }
 
-var lastMaxDate = ""
+var dateFromPinned = false
+var dateToPinned = false
+var autoMinDate = ""
+var autoMaxDate = ""
 
 function uniqueSortedDates() {
-  return RAW_DATA.map(function(r){return r.created.slice(0,10)}).filter(function(d,i,a){return a.indexOf(d)===i}).sort()
+  var set = new Set()
+  for (var i = 0; i < RAW_DATA.length; i++) {
+    set.add(RAW_DATA[i].created.slice(0, 10))
+  }
+  return Array.from(set).sort()
 }
 
 function setFullDateRange() {
   if (RAW_DATA.length === 0) return
   var dates = uniqueSortedDates()
-  document.getElementById("filterDateFrom").value = dates[0]
-  document.getElementById("filterDateTo").value = dates[dates.length-1]
-  lastMaxDate = dates[dates.length-1]
+  autoMinDate = dates[0]
+  autoMaxDate = dates[dates.length - 1]
+  dateFromPinned = false
+  dateToPinned = false
+  document.getElementById("filterDateFrom").value = autoMinDate
+  document.getElementById("filterDateTo").value = autoMaxDate
+}
+
+function selectOptionsMatch(sel, values) {
+  if (!sel.options || sel.options.length !== values.length + 1) return false
+  if (sel.options[0].value !== "all") return false
+  for (var i = 0; i < values.length; i++) {
+    if (sel.options[i + 1].value !== values[i]) return false
+  }
+  return true
 }
 
 function rebuildSelect(sel, values, labelFn, preserve) {
   var prev = preserve ? sel.value : "all"
+  var target = (preserve && (prev === "all" || values.indexOf(prev) !== -1)) ? prev : "all"
+  if (selectOptionsMatch(sel, values)) {
+    if (sel.value !== target) sel.value = target
+    return
+  }
   sel.options.length = 0
   var allOpt = document.createElement("option")
   allOpt.value = "all"
@@ -649,13 +740,24 @@ function rebuildSelect(sel, values, labelFn, preserve) {
     o.textContent = labelFn ? labelFn(v) : v
     sel.appendChild(o)
   })
-  sel.value = (preserve && (prev === "all" || values.indexOf(prev) !== -1)) ? prev : "all"
+  sel.value = target
 }
 
 function populateFilters(preserve) {
-  var sessions = [...new Set(RAW_DATA.filter(function(r){return r.rootSessionId}).map(function(r){return r.rootSessionId}))].sort()
-  var models = [...new Set(RAW_DATA.filter(function(r){return r.modelId}).map(function(r){return r.modelId}))].sort()
-  var producers = [...new Set(RAW_DATA.map(function(r){return r.producer || "unknown"}))].sort()
+  var sessionSet = new Set()
+  var modelSet = new Set()
+  var producerSet = new Set()
+  var dateSet = new Set()
+  for (var i = 0; i < RAW_DATA.length; i++) {
+    var r = RAW_DATA[i]
+    if (r.rootSessionId) sessionSet.add(r.rootSessionId)
+    if (r.modelId) modelSet.add(r.modelId)
+    producerSet.add(r.producer || "unknown")
+    dateSet.add(r.created.slice(0, 10))
+  }
+  var sessions = Array.from(sessionSet).sort()
+  var models = Array.from(modelSet).sort()
+  var producers = Array.from(producerSet).sort()
   rebuildSelect(document.getElementById("filterSession"), sessions, shortSession, preserve)
   rebuildSelect(document.getElementById("filterModel"), models, null, preserve)
   rebuildSelect(document.getElementById("filterProducer"), producers, null, preserve)
@@ -663,44 +765,59 @@ function populateFilters(preserve) {
     if (!preserve) {
       setFullDateRange()
     } else {
-      var dates = uniqueSortedDates()
+      var dates = Array.from(dateSet).sort()
       var newMin = dates[0]
-      var newMax = dates[dates.length-1]
+      var newMax = dates[dates.length - 1]
       var fromEl = document.getElementById("filterDateFrom")
       var toEl = document.getElementById("filterDateTo")
-      if (!fromEl.value) fromEl.value = newMin
-      if (!toEl.value || toEl.value === lastMaxDate) toEl.value = newMax
-      lastMaxDate = newMax
+      if (fromEl.value && fromEl.value !== autoMinDate) dateFromPinned = true
+      if (toEl.value && toEl.value !== autoMaxDate) dateToPinned = true
+      if (!dateFromPinned || !fromEl.value) {
+        fromEl.value = newMin
+        autoMinDate = newMin
+      }
+      if (!dateToPinned || !toEl.value) {
+        toEl.value = newMax
+        autoMaxDate = newMax
+      }
     }
   }
   updateSubtitle(RAW_DATA)
 }
 
+function readFilters() {
+  return {
+    df: document.getElementById("filterDateFrom").value,
+    dt: document.getElementById("filterDateTo").value,
+    sess: document.getElementById("filterSession").value,
+    sc: document.getElementById("filterScope").value,
+    prod: document.getElementById("filterProducer").value,
+    mdl: document.getElementById("filterModel").value,
+    q: document.getElementById("filterSearch").value.toLowerCase()
+  }
+}
+
+function recordMatchesFilters(r, f) {
+  var d = r.created.slice(0, 10)
+  if (f.df && d < f.df) return false
+  if (f.dt && d > f.dt) return false
+  if (f.sess !== "all" && r.rootSessionId !== f.sess) return false
+  if (f.sc !== "all" && r.scope !== f.sc) return false
+  if (f.prod !== "all" && (r.producer || "unknown") !== f.prod) return false
+  if (f.mdl !== "all" && r.modelId !== f.mdl) return false
+  if (f.q) {
+    var mk = (r.messageKey || "").toLowerCase()
+    var rs = (r.rootSessionId || "").toLowerCase()
+    var sid = (r.sessionId || "").toLowerCase()
+    var mid = (r.modelId || "").toLowerCase()
+    if (mk.indexOf(f.q) === -1 && rs.indexOf(f.q) === -1 && sid.indexOf(f.q) === -1 && mid.indexOf(f.q) === -1) return false
+  }
+  return true
+}
+
 function getFilteredData() {
-  var df = document.getElementById("filterDateFrom").value
-  var dt = document.getElementById("filterDateTo").value
-  var sess = document.getElementById("filterSession").value
-  var sc = document.getElementById("filterScope").value
-  var prod = document.getElementById("filterProducer").value
-  var mdl = document.getElementById("filterModel").value
-  var q = document.getElementById("filterSearch").value.toLowerCase()
-  return RAW_DATA.filter(function(r){
-    var d = r.created.slice(0,10)
-    if (df && d<df) return false
-    if (dt && d>dt) return false
-    if (sess!=="all" && r.rootSessionId!==sess) return false
-    if (sc!=="all" && r.scope!==sc) return false
-    if (prod!=="all" && (r.producer||"unknown")!==prod) return false
-    if (mdl!=="all" && r.modelId!==mdl) return false
-    if (q) {
-      var mk = (r.messageKey || "").toLowerCase()
-      var rs = (r.rootSessionId || "").toLowerCase()
-      var sid = (r.sessionId || "").toLowerCase()
-      var mid = (r.modelId || "").toLowerCase()
-      if (mk.indexOf(q)===-1 && rs.indexOf(q)===-1 && sid.indexOf(q)===-1 && mid.indexOf(q)===-1) return false
-    }
-    return true
-  })
+  var f = readFilters()
+  return RAW_DATA.filter(function(r){ return recordMatchesFilters(r, f) })
 }
 
 var chartTokens = null, chartHitCost = null, chartDuration = null
@@ -715,16 +832,30 @@ function buildTokenChart(data) {
   if (!ctx) return
   data = byCreated(data)
   var stacked = document.getElementById("toggleStack").checked
-  if (chartTokens) chartTokens.destroy()
+  var labels = data.map(function(r){return r.created.slice(0,19).replace("T"," ")})
+  var dIn = data.map(function(r){return r.input})
+  var dOut = data.map(function(r){return r.output})
+  var dCr = data.map(function(r){return r.cacheRead})
+  var dCw = data.map(function(r){return r.cacheWrite})
+  if (chartTokens) {
+    chartTokens.data.labels = labels
+    chartTokens.data.datasets[0].data = dIn
+    chartTokens.data.datasets[1].data = dOut
+    chartTokens.data.datasets[2].data = dCr
+    chartTokens.data.datasets[3].data = dCw
+    chartTokens.options.scales.y.stacked = stacked
+    chartTokens.update("none")
+    return
+  }
   chartTokens = new Chart(ctx, {
     type: "bar",
     data: {
-      labels: data.map(function(r){return r.created.slice(0,19).replace("T"," ")}),
+      labels: labels,
       datasets: [
-        { label:"Input", data:data.map(function(r){return r.input}), backgroundColor:"#58a6ff80", borderColor:"#58a6ff", borderWidth:1 },
-        { label:"Output", data:data.map(function(r){return r.output}), backgroundColor:"#3fb95080", borderColor:"#3fb950", borderWidth:1 },
-        { label:"Cache Read", data:data.map(function(r){return r.cacheRead}), backgroundColor:"#d2992280", borderColor:"#d29922", borderWidth:1 },
-        { label:"Cache Write", data:data.map(function(r){return r.cacheWrite}), backgroundColor:"#a371f780", borderColor:"#a371f7", borderWidth:1 }
+        { label:"Input", data:dIn, backgroundColor:"#58a6ff80", borderColor:"#58a6ff", borderWidth:1 },
+        { label:"Output", data:dOut, backgroundColor:"#3fb95080", borderColor:"#3fb950", borderWidth:1 },
+        { label:"Cache Read", data:dCr, backgroundColor:"#d2992280", borderColor:"#d29922", borderWidth:1 },
+        { label:"Cache Write", data:dCw, backgroundColor:"#a371f780", borderColor:"#a371f7", borderWidth:1 }
       ]
     },
     options: {
@@ -743,16 +874,27 @@ function buildHitCostChart(data) {
   var ctx = chartCtx("chartHitCost")
   if (!ctx) return
   data = byCreated(data)
-  if (chartHitCost) chartHitCost.destroy()
+  var labels = data.map(function(r){return r.created.slice(0,19).replace("T"," ")})
+  var dHit = data.map(function(r){return r.hitPercent})
+  var dCost = data.map(function(r){return convertCost(costOf(r))})
+  if (chartHitCost) {
+    chartHitCost.data.labels = labels
+    chartHitCost.data.datasets[0].data = dHit
+    chartHitCost.data.datasets[1].data = dCost
+    chartHitCost.data.datasets[1].label = COST_DISPLAY.chartLabel
+    chartHitCost.options.scales.y1.title.text = COST_DISPLAY.chartLabel
+    chartHitCost.update("none")
+    return
+  }
   chartHitCost = new Chart(ctx, {
     type: "line",
     data: {
-      labels: data.map(function(r){return r.created.slice(0,19).replace("T"," ")}),
+      labels: labels,
       datasets: [
-        { label:"Hit %", data:data.map(function(r){return r.hitPercent}), yAxisID:"y",
+        { label:"Hit %", data:dHit, yAxisID:"y",
           borderColor:"#3fb950", backgroundColor:"#3fb95022", fill:true, tension:0.2,
           pointRadius:2, pointBackgroundColor:"#3fb950" },
-        { label:COST_DISPLAY.chartLabel, data:data.map(function(r){return convertCost(costOf(r))}), yAxisID:"y1",
+        { label:COST_DISPLAY.chartLabel, data:dCost, yAxisID:"y1",
           borderColor:"#f85149", backgroundColor:"#f8514922", fill:true, tension:0.2,
           pointRadius:2, pointBackgroundColor:"#f85149" }
       ]
@@ -774,13 +916,20 @@ function buildDurationChart(data) {
   var ctx = chartCtx("chartDuration")
   if (!ctx) return
   data = byCreated(data)
-  if (chartDuration) chartDuration.destroy()
+  var labels = data.map(function(r){return r.created.slice(0,19).replace("T"," ")})
+  var dDur = data.map(function(r){return r.durationMs||0})
+  if (chartDuration) {
+    chartDuration.data.labels = labels
+    chartDuration.data.datasets[0].data = dDur
+    chartDuration.update("none")
+    return
+  }
   chartDuration = new Chart(ctx, {
     type: "bar",
     data: {
-      labels: data.map(function(r){return r.created.slice(0,19).replace("T"," ")}),
+      labels: labels,
       datasets: [
-        { label:"Duration (ms)", data:data.map(function(r){return r.durationMs||0}), backgroundColor:"#58a6ff80", borderColor:"#58a6ff", borderWidth:1 }
+        { label:"Duration (ms)", data:dDur, backgroundColor:"#58a6ff80", borderColor:"#58a6ff", borderWidth:1 }
       ]
     },
     options: {
@@ -970,8 +1119,8 @@ function refresh() {
 
 var searchTimer = null
 document.getElementById("toggleStack").addEventListener("change", refresh)
-document.getElementById("filterDateFrom").addEventListener("change", refresh)
-document.getElementById("filterDateTo").addEventListener("change", refresh)
+document.getElementById("filterDateFrom").addEventListener("change", function(){ dateFromPinned = true; refresh() })
+document.getElementById("filterDateTo").addEventListener("change", function(){ dateToPinned = true; refresh() })
 document.getElementById("filterSession").addEventListener("change", refresh)
 document.getElementById("filterScope").addEventListener("change", refresh)
 document.getElementById("filterProducer").addEventListener("change", refresh)
@@ -1019,7 +1168,8 @@ applySortIndicators()
 refresh()
 
 if (LIVE_MODE) {
-  var lastEtag = null
+  var lastEtag = INITIAL_ETAG
+  var lastCursor = INITIAL_CURSOR
   var liveInFlight = false
   var autoTimer = null
   var btnRefresh = document.getElementById("btnRefresh")
@@ -1039,12 +1189,80 @@ if (LIVE_MODE) {
 
   setLastUpdated()
 
-  function applyLiveData(payload) {
-    RAW_DATA = Array.isArray(payload.records) ? payload.records : []
-    if (payload.cost) {
-      COST_DISPLAY = ensureCostDisplay(payload.cost)
-      applyCostLabels()
+  var rawIndexByKey = null
+
+  function clientSortKey(r) {
+    return Date.parse(r.completedAt || r.created) || 0
+  }
+
+  function ensureRawIndex() {
+    if (rawIndexByKey) return rawIndexByKey
+    rawIndexByKey = new Map()
+    for (var i = 0; i < RAW_DATA.length; i++) {
+      var k = RAW_DATA[i].messageKey || ""
+      if (k) rawIndexByKey.set(k, i)
     }
+    return rawIndexByKey
+  }
+
+  function mergeDeltaRecords(delta) {
+    if (!delta || delta.length === 0) return { changed: false, replaced: false, added: [] }
+    var idxMap = ensureRawIndex()
+    var needsSort = false
+    var replaced = false
+    var added = []
+    for (var i = 0; i < delta.length; i++) {
+      var r = delta[i]
+      var k = r.messageKey || ""
+      if (k && idxMap.has(k)) {
+        RAW_DATA[idxMap.get(k)] = r
+        replaced = true
+        needsSort = true
+      } else {
+        var prevTail = RAW_DATA.length > 0 ? clientSortKey(RAW_DATA[RAW_DATA.length - 1]) : -Infinity
+        if (clientSortKey(r) < prevTail) needsSort = true
+        if (k) idxMap.set(k, RAW_DATA.length)
+        RAW_DATA.push(r)
+        added.push(r)
+      }
+    }
+    if (needsSort) {
+      RAW_DATA.sort(function(a, b){ return clientSortKey(a) - clientSortKey(b) })
+      rawIndexByKey = null
+    }
+    return { changed: true, replaced: replaced, added: added }
+  }
+
+  function applyLiveData(payload) {
+    var costChanged = false
+    if (payload.cost) {
+      var nextCost = ensureCostDisplay(payload.cost)
+      if (JSON.stringify(nextCost) !== JSON.stringify(COST_DISPLAY)) {
+        COST_DISPLAY = nextCost
+        applyCostLabels()
+        costChanged = true
+      }
+    }
+    var incoming = Array.isArray(payload.records) ? payload.records : []
+    if (payload.mode === "delta") {
+      var merged = mergeDeltaRecords(incoming)
+      if (!merged.changed && !costChanged) return
+      populateFilters(true)
+      if (costChanged || merged.replaced) {
+        refresh()
+        return
+      }
+      var f = readFilters()
+      for (var i = 0; i < merged.added.length; i++) {
+        if (recordMatchesFilters(merged.added[i], f)) {
+          refresh()
+          return
+        }
+      }
+      return
+    }
+    RAW_DATA = incoming
+    rawIndexByKey = null
     populateFilters(true)
     refresh()
   }
@@ -1054,8 +1272,9 @@ if (LIVE_MODE) {
     liveInFlight = true
     if (btnRefresh) btnRefresh.disabled = true
     if (liveStatus) liveStatus.textContent = "Refreshing..."
+    var url = lastCursor ? "/api/data?since=" + encodeURIComponent(lastCursor) : "/api/data"
     var headers = lastEtag ? { "If-None-Match": lastEtag } : {}
-    Promise.resolve(fetch("/api/data", { headers: headers, cache: "no-store" }))
+    Promise.resolve(fetch(url, { headers: headers, cache: "no-store" }))
       .then(function(res){
         if (res.status === 304) {
           setLastUpdated()
@@ -1065,6 +1284,7 @@ if (LIVE_MODE) {
         var etag = res.headers && res.headers.get("etag")
         if (etag) lastEtag = etag
         return res.json().then(function(payload){
+          if (payload.cursor) lastCursor = payload.cursor
           applyLiveData(payload)
           setLastUpdated(payload.updatedAt)
         })
@@ -1089,30 +1309,29 @@ if (LIVE_MODE) {
 }
 </script>
 </body>
-</html>`.split("TMPL_DATA")
-  if (parts.length !== 2) throw new Error("TMPL_DATA placeholder count mismatch")
-  const liveBarParts = parts[0].split("TMPL_LIVE_BAR")
-  if (liveBarParts.length !== 2) throw new Error("TMPL_LIVE_BAR placeholder count mismatch")
-  const liveModeParts = parts[1].split("TMPL_LIVE_MODE")
-  if (liveModeParts.length !== 2) throw new Error("TMPL_LIVE_MODE placeholder count mismatch")
-  const costParts = liveModeParts[1].split("TMPL_COST")
-  if (costParts.length !== 2) throw new Error("TMPL_COST placeholder count mismatch")
-  return (
-    liveBarParts[0] +
-    liveBarHtml +
-    liveBarParts[1] +
-    jsonData +
-    liveModeParts[0] +
-    (live ? "true" : "false") +
-    costParts[0] +
-    jsonCost +
-    costParts[1]
-  )
+</html>`
+  const replacements: Array<[string, string]> = [
+    ["TMPL_LIVE_BAR", liveBarHtml],
+    ["TMPL_DATA", jsonData],
+    ["TMPL_LIVE_MODE", live ? "true" : "false"],
+    ["TMPL_INITIAL_ETAG", jsonInitialEtag],
+    ["TMPL_INITIAL_CURSOR", jsonInitialCursor],
+    ["TMPL_COST", jsonCost],
+  ]
+  for (const [token, value] of replacements) {
+    const pieces = template.split(token)
+    if (pieces.length !== 2) throw new Error(`${token} placeholder count mismatch`)
+    template = pieces[0] + value + pieces[1]
+  }
+  return template
 }
 
-function loadCostContext(): { embed: CostDisplayEmbed; format: (n: number) => string } {
+export function loadCostContext(pluginConfig?: PluginConfig): {
+  embed: CostDisplayEmbed
+  format: (n: number) => string
+} {
   try {
-    const cost = normalizeCostDisplay(loadPluginConfig().cost)
+    const cost = normalizeCostDisplay((pluginConfig ?? loadPluginConfig()).cost)
     return {
       embed: normalizeCostDisplayEmbed(cost),
       format: createCostFormatter(cost),
@@ -1121,101 +1340,6 @@ function loadCostContext(): { embed: CostDisplayEmbed; format: (n: number) => st
     const cost = normalizeCostDisplay(null)
     return { embed: normalizeCostDisplayEmbed(cost), format: createCostFormatter(cost) }
   }
-}
-
-function configWatchPaths(): string[] {
-  const paths = [
-    `${homedir()}/.config/opencode/cache-hit.json`,
-    process.env.OPENCODE_CONFIG ?? `${homedir()}/.config/opencode/opencode.json`,
-    `${homedir()}/.config/opencode/opencode.jsonc`,
-  ]
-  return paths.filter((p) => existsSync(p))
-}
-
-function computeFilesEtag(paths: string[]): string {
-  const sigs: string[] = []
-  for (const p of [...paths, ...configWatchPaths()]) {
-    try {
-      const s = statSync(p)
-      sigs.push(`${p}:${s.size}:${s.mtimeMs}`)
-    } catch {
-      sigs.push(`${p}:missing`)
-    }
-  }
-  return `"${Bun.hash(sigs.join("|")).toString(16)}"`
-}
-
-async function loadSnapshot(patterns: string[]) {
-  const paths = await resolveInputPaths(patterns)
-  const etag = computeFilesEtag(paths)
-  const records = paths.length > 0 ? await loadRecords(paths) : []
-  if (records.length > 0) {
-    const providers = loadOpencodeProviders()
-    const rules = loadPluginConfig().dynamicPricing
-    injectDynamicCosts(records, providers, rules)
-  }
-  const { embed: cost } = loadCostContext()
-  return { paths, etag, records, cost, updatedAt: new Date().toISOString() }
-}
-
-export function createDashboardFetch(options: { patterns: string[] }): (req: Request) => Promise<Response> {
-  return async (req: Request): Promise<Response> => {
-    const url = new URL(req.url)
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      return new Response("Method Not Allowed", { status: 405 })
-    }
-    if (url.pathname === "/" || url.pathname === "/index.html") {
-      const { records, cost } = await loadSnapshot(options.patterns)
-      const html = genHTML(records, cost, { live: true })
-      return new Response(html, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store",
-        },
-      })
-    }
-    if (url.pathname === "/api/data") {
-      const paths = await resolveInputPaths(options.patterns)
-      const etag = computeFilesEtag(paths)
-      if (req.headers.get("if-none-match") === etag) {
-        return new Response(null, {
-          status: 304,
-          headers: {
-            ETag: etag,
-            "Cache-Control": "no-cache",
-          },
-        })
-      }
-      const records = paths.length > 0 ? await loadRecords(paths) : []
-      if (records.length > 0) {
-        const providers = loadOpencodeProviders()
-        const rules = loadPluginConfig().dynamicPricing
-        injectDynamicCosts(records, providers, rules)
-      }
-      const { embed: cost } = loadCostContext()
-      return new Response(
-        JSON.stringify({ records, cost, updatedAt: new Date().toISOString() }),
-        {
-          status: 200,
-          headers: {
-            "Content-Type": "application/json; charset=utf-8",
-            ETag: etag,
-            "Cache-Control": "no-cache",
-          },
-        },
-      )
-    }
-    return new Response("Not Found", { status: 404 })
-  }
-}
-
-export function startDashboardServer(options: { patterns: string[]; host: string; port: number }) {
-  return Bun.serve({
-    hostname: options.host,
-    port: options.port,
-    fetch: createDashboardFetch({ patterns: options.patterns }),
-  })
 }
 
 function openInBrowser(filePath: string): void {
@@ -1239,17 +1363,38 @@ export async function main(argv: string[]): Promise<void> {
     console.error(USAGE)
     process.exit(0)
   }
-  const { patterns, output, open, serve, host, port } = parsed
+  const { patterns, output, outputExplicit, open, serve, host, port } = parsed
   if (serve) {
-    const server = startDashboardServer({ patterns, host, port })
-    const url = `http://${server.hostname}:${server.port}`
-    console.error(`Serving timeline dashboard at ${url}`)
-    if (server.hostname === "127.0.0.1" || server.hostname === "localhost") {
+    if (outputExplicit) {
+      console.error("warning: -o/--output is ignored when --serve is active")
+    }
+    let server: ReturnType<typeof startDashboardServer>
+    try {
+      server = startDashboardServer({ patterns, host, port })
+    } catch (err) {
+      console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
+      process.exit(1)
+    }
+    const rawHost = server.hostname || host
+    const bareHost = rawHost.replace(/^\[|\]$/g, "")
+    const displayHost = bareHost.includes(":") ? `[${bareHost}]` : bareHost
+    const bindUrl = `http://${displayHost}:${server.port}`
+    const isWildcard = bareHost === "0.0.0.0" || bareHost === "::"
+    const isLoopback = bareHost === "127.0.0.1" || bareHost === "localhost" || bareHost === "::1"
+    const localUrl = `http://127.0.0.1:${server.port}`
+    const openUrl = isWildcard ? localUrl : bindUrl
+    console.error(`Serving timeline dashboard at ${bindUrl}`)
+    if (isWildcard) {
+      console.error(`  Local URL: ${localUrl}`)
+    }
+    if (!isLoopback) {
+      console.error(`warning: listening on non-loopback address ${rawHost} without authentication`)
+    } else {
       console.error(`  SSH tunnel: ssh -L ${server.port}:127.0.0.1:${server.port} <remote>`)
     }
     console.error("Press Ctrl+C to stop.")
     if (open) {
-      openInBrowser(url)
+      openInBrowser(openUrl)
       console.error("Opened in browser")
     }
     const shutdown = () => {

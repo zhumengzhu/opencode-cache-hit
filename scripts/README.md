@@ -77,7 +77,7 @@ bun scripts/timeline-dashboard.ts  →  /tmp/timeline-dashboard-YYYY-MM-DD-HHmms
 - Cons: Snapshot only — re-run to refresh data
 
 **Option B (`--serve` — live HTTP server):**
-Starts a local Bun HTTP server (`127.0.0.1:8787` by default, configurable via `--port` / `--host`) that serves the dashboard at `/` and live JSONL data at `/api/data` (with `ETag` / `304 Not Modified` so unchanged files are not re-parsed). Includes a manual **Refresh** button and **Auto** interval selector (`Off` / `5s` / `15s` / `30s`) while preserving active filters and expanded rows.
+Starts a local Bun HTTP server (`127.0.0.1:8787` by default, configurable via `--port` / `--host`) that serves the dashboard at `/` and live JSONL data at `/api/data` (with `ETag` / `304 Not Modified` and incremental `?since=` delta updates so unchanged or appended logs avoid full re-parses and transfers). Includes a manual **Refresh** button and **Auto** interval selector (`Off` / `5s` / `15s` / `30s`) while preserving active filters and expanded rows.
 
 ```bash
 bun scripts/timeline-dashboard.ts --serve                         # remote host
