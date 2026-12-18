@@ -2,7 +2,7 @@
 
 export const STREAM_PART_TYPES = new Set(["text", "reasoning", "tool"])
 
-export type FirstPartSource = "sdk" | "tui"
+type FirstPartSource = "sdk" | "tui"
 
 type FirstPartEntry = {
   time: number
@@ -39,7 +39,7 @@ export function createFirstPartTimeTracker(opts?: { maxEntries?: number }): Firs
   const maxEntries = opts?.maxEntries ?? DEFAULT_MAX_ENTRIES
   const entries = new Map<string, FirstPartEntry>()
 
-  function* mapValues<T>(pick: (key: string, entry: FirstPartEntry) => T): MapIterator<T> {
+  function* mapEntries<T>(pick: (key: string, entry: FirstPartEntry) => T): MapIterator<T> {
     for (const [key, entry] of entries) yield pick(key, entry)
     return undefined
   }
@@ -53,9 +53,9 @@ export function createFirstPartTimeTracker(opts?: { maxEntries?: number }): Firs
     forEach: (cb, thisArg) => {
       entries.forEach((entry, key) => cb.call(thisArg, entry.time, key, timeView))
     },
-    entries: () => mapValues((key, entry) => [key, entry.time]),
+    entries: () => mapEntries((key, entry) => [key, entry.time]),
     keys: () => entries.keys(),
-    values: () => mapValues((_key, entry) => entry.time),
+    values: () => mapEntries((_key, entry) => entry.time),
     [Symbol.iterator]: () => timeView.entries(),
   }
 

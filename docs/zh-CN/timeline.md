@@ -113,7 +113,9 @@ export type LlmCallRecord = {
 
 **内存 tracker（`toolTiming` 与 `firstPartTime`）**
 
-`src/tool-timing.ts` 按 `messageID` 维护 `Map<messageID, ToolTimingEntry[]>`，生命周期与当前主 session 绑定（上限 200 条消息，FIFO 淘汰；切换主 session 时 `sidebar-host` 调用 `toolTiming.reset()`，插件卸载时 `dispose()` 清空）。相比之下，`firstPartTime`（`src/first-part-time.ts`）在整个插件生命周期内跨主 session 保留（不随切换清空），对所有访问过的 session 共享全局 500 条 FIFO 上限。条目被淘汰后，`generationDurationMs`（`src/message-timing.ts`）会静默回退为 `completed - created`（将 TTFT 计入速度分母），侧边栏 TTFT 显示 `—`。
+`src/tool-timing.ts` 按 `messageID` 维护 `Map<messageID, ToolTimingEntry[]>`，生命周期与当前主 session 绑定。JSONL 落盘后 **不会** 逐条清理。内存随 assistant 轮次 × 每轮 tool 数增长，极长 session 通常为 KB 到低 MB 量级，不属于 GC 意义上的泄漏。切换主 session 时 `sidebar-host` 调用 `toolTiming.reset()`，插件卸载时 `dispose()` 清空。v1 不在 session 内做上限或逐条淘汰。
+
+相比之下，`firstPartTime`（`src/first-part-time.ts`）在整个插件生命周期内跨主 session 保留（不随切换清空），对所有访问过的 session 共享全局 500 条 FIFO 上限。条目被淘汰后，`generationDurationMs`（`src/message-timing.ts`）会静默回退为 `completed - created`（将 TTFT 计入速度分母），侧边栏 TTFT 显示 `—`。
 
 **`ttftMs` null 处理**
 

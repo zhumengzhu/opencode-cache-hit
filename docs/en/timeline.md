@@ -104,7 +104,9 @@ Only tools that reached `completed` or `error` are included; still-running tools
 
 **In-memory trackers (`toolTiming` & `firstPartTime`)**
 
-`src/tool-timing.ts` keeps a `Map<messageID, ToolTimingEntry[]>` for the current main session (capped at 200 messages with FIFO eviction; cleared on main session switch via `toolTiming.reset()` in `sidebar-host` or on plugin dispose). By contrast, `firstPartTime` (`src/first-part-time.ts`) is retained across main-session switches for the plugin's lifetime with a global 500-entry FIFO cap across all visited sessions. Once a `firstPartTime` entry is evicted, `generationDurationMs` (`src/message-timing.ts`) silently falls back to `completed - created` (folding TTFT into the speed denominator) and sidebar TTFT renders `—`.
+`src/tool-timing.ts` keeps a `Map<messageID, ToolTimingEntry[]>` for the current main session. Entries are **not** evicted after JSONL write. Memory grows with assistant turns × tools per turn — typically KB to low MB for very long sessions, not a GC leak. Cleared on main session switch (`toolTiming.reset()` in `sidebar-host`) or plugin dispose. v1 does not cap or prune within a session.
+
+By contrast, `firstPartTime` (`src/first-part-time.ts`) is retained across main-session switches for the plugin's lifetime with a global 500-entry FIFO cap across all visited sessions. Once a `firstPartTime` entry is evicted, `generationDurationMs` (`src/message-timing.ts`) silently falls back to `completed - created` (folding TTFT into the speed denominator) and sidebar TTFT renders `—`.
 
 **`ttftMs` null handling**
 
