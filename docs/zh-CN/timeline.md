@@ -111,9 +111,11 @@ export type LlmCallRecord = {
 
 仅包含已到 `completed` 或 `error` 的工具；仍在 `running` 的不写入。若漏收 `running` 事件，会用终态事件上的 `state.time.start` 作为起点。若无法确定有效起点，该工具不会写入 `toolDurations`（避免错误时长）。
 
-**内存 tracker（`toolTiming`）**
+**内存 tracker（`toolTiming` 与 `firstPartTime`）**
 
-`src/tool-timing.ts` 按 `messageID` 维护 `Map<messageID, ToolTimingEntry[]>`，生命周期与当前主 session 绑定。JSONL 落盘后 **不会** 逐条清理（与 `firstPartTime` 相同）。内存随 assistant 轮次 × 每轮 tool 数增长，极长 session 通常为 KB 到低 MB 量级，不属于 GC 意义上的泄漏。切换主 session 时 `sidebar-host` 调用 `toolTiming.reset()`，插件卸载时 `dispose()` 清空。v1 不在 session 内做上限或逐条淘汰。
+`src/tool-timing.ts` 按 `messageID` 维护 `Map<messageID, ToolTimingEntry[]>`，生命周期与当前主 session 绑定。JSONL 落盘后 **不会** 逐条清理。内存随 assistant 轮次 × 每轮 tool 数增长，极长 session 通常为 KB 到低 MB 量级，不属于 GC 意义上的泄漏。切换主 session 时 `sidebar-host` 调用 `toolTiming.reset()`，插件卸载时 `dispose()` 清空。v1 不在 session 内做上限或逐条淘汰。
+
+相比之下，`firstPartTime`（`src/first-part-time.ts`）在整个插件生命周期内跨主 session 保留（不随切换清空），对所有访问过的 session 共享全局 500 条 FIFO 上限。条目被淘汰后，`generationDurationMs`（`src/message-timing.ts`）会静默回退为 `completed - created`（将 TTFT 计入速度分母），侧边栏 TTFT 显示 `—`。
 
 **`ttftMs` null 处理**
 
@@ -289,7 +291,7 @@ export type LlmCallRecord = {
 ### 收集
 
 - `message` 事件携带完整 `Message` 对象。collector 直接订阅事件——无轮询，写入端不去重（重复 `messageKey` 行在读取端折叠，见 § 写入流程）。
-- 切换主 session：`resetForRootChange()` 清空 collector 内存；`sidebar-host` 同时 `firstPartTime` / `toolTiming` reset；新 session 的事件自然到达。**`timeline` 配置**（含 `enabled`、`toolSummary`、`dir`）在切换主 session 时从 `cache-hit.json` 重读，与 `display` / `cacheTTL` / `dynamicPricing` / `cost` 相同；同 session 内改配置且不切换 session 时需重载插件才生效。
+- 切换主 session：`resetForRootChange()` 清空 collector 内存；`sidebar-host` 重置 `toolTiming`，而 `firstPartTime` 在插件生命周期内跨 session 保留（全局 500 条 FIFO 上限覆盖所有访问过的 session；条目被淘汰后 `generationDurationMs` 回退为 `completed - created`，侧边栏 TTFT 显示 `—`）；新 session 的事件自然到达。**`timeline` 配置**（含 `enabled`、`toolSummary`、`dir`）在切换主 session 时从 `cache-hit.json` 重读，与 `display` / `cacheTTL` / `dynamicPricing` / `cost` 相同；同 session 内改配置且不切换 session 时需重载插件才生效。
 - 重启安全：启动前的消息已在上次 session 中写入 JSONL。无需回放，无需扫描。
 
 ## 运行时接入

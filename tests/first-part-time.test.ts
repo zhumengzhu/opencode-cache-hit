@@ -47,14 +47,52 @@ describe("createFirstPartTimeTracker", () => {
     expect(t.getSource("m1")).toBe("sdk")
   })
 
-  test("reset and dispose clear state", () => {
+  test("dispose clears state, ignores subsequent parts, and omits reset", () => {
     const t = createFirstPartTimeTracker()
+    expect("reset" in t).toBe(false)
     t.handlePart("m1", "text", 1500, "sdk")
-    t.reset()
-    expect(t.get().size).toBe(0)
-    t.handlePart("m2", "text", 1600, "sdk")
+    expect(t.get().size).toBe(1)
     t.dispose()
-    expect(t.handlePart("m3", "text", 1700, "sdk")).toBe(false)
+    expect(t.get().size).toBe(0)
+    expect(t.get().has("m1")).toBe(false)
+    expect(t.getSource("m1")).toBeUndefined()
+    expect(t.handlePart("m2", "text", 1700, "sdk")).toBe(false)
+    expect(t.get().size).toBe(0)
+  })
+
+  test("exposes a stable ReadonlyMap view synced with source on upgrade and eviction", () => {
+    const t = createFirstPartTimeTracker({ maxEntries: 2 })
+    const view = t.get()
+    t.handlePart("m1", "text", 2000, "tui")
+    t.handlePart("m2", "reasoning", 1800, "sdk")
+    // Upgrading m1 from tui -> sdk updates time and source in place without breaking FIFO order
+    expect(t.handlePart("m1", "text", 1500, "sdk")).toBe(true)
+    expect(t.get()).toBe(view)
+    expect(view.size).toBe(2)
+    expect(view.get("m1")).toBe(1500)
+    expect(t.getSource("m1")).toBe("sdk")
+    expect(Array.from(view.entries())).toEqual([
+      ["m1", 1500],
+      ["m2", 1800],
+    ])
+    expect(Array.from(view.keys())).toEqual(["m1", "m2"])
+    expect(Array.from(view.values())).toEqual([1500, 1800])
+
+    const seen: Array<[string, number]> = []
+    view.forEach((value, key) => seen.push([key, value]))
+    expect(seen).toEqual([
+      ["m1", 1500],
+      ["m2", 1800],
+    ])
+
+    // Inserting m3 evicts m1 (oldest inserted) from both time view and source
+    t.handlePart("m3", "text", 2100, "tui")
+    expect(view.has("m1")).toBe(false)
+    expect(t.getSource("m1")).toBeUndefined()
+    expect(Array.from(view.entries())).toEqual([
+      ["m2", 1800],
+      ["m3", 2100],
+    ])
   })
 
   test("evicts oldest entries when maxEntries is exceeded", () => {
