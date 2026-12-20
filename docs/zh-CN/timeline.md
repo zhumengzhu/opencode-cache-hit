@@ -354,7 +354,7 @@ bun scripts/timeline-dashboard.ts --serve
 
 摘要区在筛选面板与 **Model Mix** 之间还提供 **Activity Heatmap** 日历热力图，按 53 周 GitHub 风格展示每日活动，并支持 **Tokens / Calls / Cost / Hit %** 指标切换；随分面与搜索条件更新，自动淡化当前日期范围之外的格子，点击任意一天即可筛选到该日（再次点击恢复 `All`）。
 
-紧邻下方的 **Model Mix** 面板按总 token 占比（input + output + cache read + cache write）对模型排序，每个模型显示占比条、百分比和紧凑 token 数；随当前筛选条件更新。
+紧邻下方的 **Model Mix** 面板按总 token 占比（input + output + reasoning + cache read + cache write）对模型排序，每个模型显示占比条、百分比和紧凑 token 数；随当前筛选条件更新。
 
 ### Phase 2 — 侧栏「Timeline」折叠段
 

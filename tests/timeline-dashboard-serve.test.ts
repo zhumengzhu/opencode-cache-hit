@@ -764,6 +764,93 @@ describe("genHTML (static vs live refresh behavior)", () => {
     expect(byId.get("modelMixRows")!.innerHTML).toContain("No model data for the current filters.")
   })
 
+  test("summary, model mix, session table, and chart series include reasoning tokens (and guard missing reasoning)", () => {
+    const legacy = JSON.parse(
+      rec({ messageKey: "legacy", rootSessionId: "ses_legacy", modelId: "legacy-m", input: 100, output: 50, cacheRead: 200, cacheWrite: 0 }),
+    ) as Record<string, unknown>
+    delete legacy.reasoning
+
+    const rows = [
+      JSON.parse(
+        rec({ messageKey: "rsn", rootSessionId: "ses_rsn", modelId: "reason-m", input: 100, output: 200, reasoning: 300, cacheRead: 400, cacheWrite: 0 }),
+      ),
+      legacy,
+    ]
+    const html = genHTML(rows, DEFAULT_COST, { live: true })
+    expect(html).toContain("input + output + reasoning + cache read + cache write")
+    expect(html).toContain("Output=generated + reasoning tokens")
+    expect(html).toContain("Total Tokens and Output include reasoning tokens")
+
+    const byId = runDashboard(html)
+    // Summary: input=200, output=250, reasoning=300 (Out=550), cacheRead=600, total=1350 (1.4K)
+    const summary = byId.get("summaryGrid")!.innerHTML
+    expect(summary).toContain(">1.4K<")
+    expect(summary).toContain("Out 550 (rsn 300)")
+
+    // Model mix: reason-m = 1000 tokens (74.1%), legacy-m = 350 tokens (25.9%), total = 1.4K tokens
+    expect(byId.get("modelMixMeta")!.textContent).toBe("2 models \u00b7 1.4K tokens")
+    const mix = byId.get("modelMixRows")!.innerHTML
+    expect(mix).toContain("74.1%")
+    expect(mix).toContain("25.9%")
+
+    // Activity heatmap tokens total also includes reasoning via totalTokens(r)
+    expect(byId.get("heatmapMeta")!.textContent).toContain("1.4K tokens")
+
+    // Negative/non-finite reasoning passed programmatically is clamped to 0 instead of subtracting from totals
+    const negRow = JSON.parse(
+      rec({ messageKey: "neg", rootSessionId: "ses_neg", modelId: "neg-m", input: 100, output: 200, reasoning: -50, cacheRead: 0, cacheWrite: 0 }),
+    )
+    const negById = runDashboard(genHTML([negRow], DEFAULT_COST, { live: true }))
+    expect(negById.get("summaryGrid")!.innerHTML).toContain("Out 200")
+    expect(negById.get("summaryGrid")!.innerHTML).toContain(">300<")
+
+    // Session table: ses_rsn Output = 500 (with tooltip), Total = 0.00M (1000 / 1e6) — check exact 1.00M via larger case below
+    const sessionHtml = byId.get("sessionBody")!.innerHTML
+    expect(sessionHtml).toContain('title="output 200 + reasoning 300">500<')
+    expect(sessionHtml).toContain(">50<")
+    expect(sessionHtml).not.toContain("NaN")
+
+    // Per-call detail keeps raw JSONL output (200) matching EXPAND_FIELDS
+    const detailHtml = byId.get("detailBody")!.innerHTML
+    expect(detailHtml).toContain(">200<")
+    expect(detailHtml).not.toContain("NaN")
+
+    // Larger reasoning row verifies Session Summary Total Tokens column includes reasoning (0.40M + 0.60M = 1.00M)
+    const bigRow = JSON.parse(
+      rec({ messageKey: "big", rootSessionId: "ses_big", modelId: "big-m", input: 100_000, output: 100_000, reasoning: 600_000, cacheRead: 200_000, cacheWrite: 0 }),
+    )
+    const bigById = runDashboard(genHTML([bigRow], DEFAULT_COST, { live: true }))
+    const bigSession = bigById.get("sessionBody")!.innerHTML
+    expect(bigSession).toContain(">1.00M<")
+    expect(bigSession).toContain(">700,000<")
+
+    // Token Volume chart Output series folds reasoning and guards missing reasoning
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+    expect(scriptMatch).toBeTruthy()
+    const chartDom = makeFakeDom({ withCanvas: true })
+    const charts: Array<{ data: { datasets: Array<{ label: string; data: Array<number | null> }> } }> = []
+    class FakeChart {
+      data: { datasets: Array<{ label: string; data: Array<number | null> }> }
+      constructor(_ctx: unknown, cfg: { data: { datasets: Array<{ label: string; data: Array<number | null> }> } }) {
+        this.data = cfg.data
+        charts.push(this)
+      }
+      update() {}
+    }
+    new Function("document", "fetch", "Chart", "setInterval", "clearInterval", "setTimeout", "clearTimeout", scriptMatch![1])(
+      chartDom.document,
+      async () => new Response("{}", { status: 200 }),
+      FakeChart,
+      () => 1,
+      () => {},
+      () => 1,
+      () => {},
+    )
+    const outputSeries = charts[0].data.datasets[1]
+    expect(outputSeries.label).toBe("Output")
+    expect(outputSeries.data).toEqual([500, 50])
+  })
+
   test("provider filter sits before model, acts as an independent AND filter, and handles missing providerId", async () => {
     const rows = [
       JSON.parse(rec({ messageKey: "k1", providerId: "acp", modelId: "shared-model", input: 100 })),
