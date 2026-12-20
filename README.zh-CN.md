@@ -331,7 +331,7 @@ rm -rf ~/.cache/opencode/packages/opencode-cache-hit@latest
 要彻底避免固定问题，可安装**固定版本**而非 `@latest`：
 
 ```jsonc
-{ "plugins": ["opencode-cache-hit@1.1.0"] }
+{ "plugins": ["opencode-cache-hit@1.2.0"] }
 ```
 
 ## 兼容性

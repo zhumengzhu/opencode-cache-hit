@@ -331,7 +331,7 @@ Then reinstall via `Ctrl+P` → install plugin, and **restart OpenCode**.
 To avoid the pinning issue entirely, install a **pinned version** instead of `@latest`:
 
 ```jsonc
-{ "plugins": ["opencode-cache-hit@1.1.0"] }
+{ "plugins": ["opencode-cache-hit@1.2.0"] }
 ```
 
 ## Compatibility

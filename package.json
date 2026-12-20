@@ -1,6 +1,6 @@
 {
   "name": "opencode-cache-hit",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "OpenCode TUI sidebar: prompt cache hit rate, tokens & cost with sub-agent rollup. Works with opencode-visual-cache; optional per-call JSONL timeline.",
   "type": "module",
   "license": "MIT",
