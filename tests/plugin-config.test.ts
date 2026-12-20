@@ -309,4 +309,11 @@ describe("normalizeDynamicPricingConfig — schedule days + fallback", () => {
     const c = normalizeDynamicPricingConfig({ schedule: "nope" })
     expect(c.schedule).toEqual(structuredClone(DEFAULT_DYNAMIC_PRICING.schedule))
   })
+
+  test("valid IANA timezone is kept and an invalid one falls back to the default", () => {
+    expect(normalizeDynamicPricingConfig({ timezone: "America/New_York" }).timezone).toBe("America/New_York")
+    expect(normalizeDynamicPricingConfig({ timezone: "America/NewYork" }).timezone).toBe(
+      DEFAULT_DYNAMIC_PRICING.timezone,
+    )
+  })
 })

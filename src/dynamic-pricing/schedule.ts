@@ -61,6 +61,16 @@ function tzFormatter(timezone: string): Intl.DateTimeFormat {
   return f
 }
 
+/** Reject an invalid IANA zone before it reaches a formatter during pricing. */
+export function isValidTimeZone(timezone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone })
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Calendar fields of a timestamp in the given timezone (hour "24" normalized to next-day 00:00). */
 export function tzPartsOf(ts: number, timezone: string): TzParts {
   const parts = Object.fromEntries(

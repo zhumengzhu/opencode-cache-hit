@@ -8,7 +8,7 @@ import {
   type TimeWindow,
   DEFAULT_DYNAMIC_PRICING,
 } from "./dynamic-pricing/types.ts"
-import { parseClockTime } from "./dynamic-pricing/schedule.ts"
+import { isValidTimeZone, parseClockTime } from "./dynamic-pricing/schedule.ts"
 
 export type { DynamicPricingConfig } from "./dynamic-pricing/types.ts"
 
@@ -378,7 +378,10 @@ export function normalizeDynamicPricingConfig(
   if (!raw || typeof raw !== "object") return d
   const o = raw as Record<string, unknown>
   if (typeof o.enabled === "boolean") d.enabled = o.enabled
-  if (typeof o.timezone === "string" && o.timezone.length > 0) d.timezone = o.timezone
+  if (typeof o.timezone === "string" && o.timezone.length > 0) {
+    if (isValidTimeZone(o.timezone)) d.timezone = o.timezone
+    else console.warn(`dynamicPricing: ignoring invalid timezone "${o.timezone}"`)
+  }
   if (o.schedule !== undefined) d.schedule = normalizeSchedule(o.schedule)
   if (typeof o.contextThreshold === "number" && Number.isFinite(o.contextThreshold) && o.contextThreshold > 0) {
     d.contextThreshold = Math.floor(o.contextThreshold)
