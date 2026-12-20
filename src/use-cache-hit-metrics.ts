@@ -69,15 +69,27 @@ export function useCacheHitMetrics(props: {
   const lineages = createMemo(() => aggregateLineages(metricInput()))
   const activeKey = createMemo(() => activeLineageKey(metricInput()))
   const activeLineage = createMemo(() => lineages().find((lineage) => lineage.key === activeKey()))
+  const messageTotals = createMemo(() => aggregateSessionFromMessages(metricInput()))
+  // A DB-level session aggregate (session.get) should be >= any subset of its
+  // messages; if loaded messages report more cacheRead or output than base
+  // (e.g. an incomplete ACP session aggregate with input>0 but cacheRead=0,
+  // output=0), fall back to the message-aggregated totals.
+  const baseIsAuthoritative = (base: SessionSnapshot, msgTotals: SessionSnapshot) =>
+    mainSessionHasStats(base) &&
+    msgTotals.cacheRead <= base.cacheRead &&
+    msgTotals.output <= base.output
+
   // DB-level session aggregate (session.get) when available; fall back to the loaded messages.
   const blendedMain = createMemo(() => {
     const base = props.main()
-    return mainSessionHasStats(base) ? base : aggregateSessionFromMessages(metricInput())
+    const totals = messageTotals()
+    return baseIsAuthoritative(base, totals) ? base : totals
   })
   const main = createMemo<SessionSnapshot>(() => {
     const base = props.main()
+    const totals = messageTotals()
     const active = activeLineage()
-    if (mainSessionHasStats(base)) {
+    if (baseIsAuthoritative(base, totals)) {
       // DB-level session aggregate (session.get) is complete regardless of the
       // message-source cap; keep the active lineage as the Model row identity.
       return {
@@ -100,7 +112,7 @@ export function useCacheHitMetrics(props: {
         cost: active.cost,
       }
     }
-    return aggregateSessionFromMessages(metricInput())
+    return totals
   })
   const perCall = createMemo(() => computePerCallHitTrend(metricInput()))
   const sessionRatio = createMemo(() => cacheHitRatio(main().cacheRead, main().input))

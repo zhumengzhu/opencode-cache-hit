@@ -185,5 +185,65 @@ setStoreMessages({ ses_a: [msgA] })
 setSessionID("ses_a")
 const frameA2 = await settle()
 
-console.log(JSON.stringify({ pluginId: mod.default.id, frameA1, frameB, frameA2 }))
+// Scenario 2 (ACP replay): ses_c receives a live step with real tokens, then
+// switches away and back while the server replays tokenless `msg_rep_a_*` rows
+// and a stale session aggregate (`input > 0, output: 0, cache.read: 0, cost: 0`).
+sessions.set("ses_c", {
+  id: "ses_c",
+  cost: 0,
+  tokens: { input: 182_577, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+})
+dbMessages.set("ses_c", [
+  {
+    id: "msg_rep_a_1",
+    type: "assistant",
+    agent: "Antigravity ACP Server",
+    model: { id: "gemini-4-neon-high", providerID: "gemini-4-neon-high" },
+    finish: "stop",
+    time: { created: now, completed: now },
+  },
+])
+setStoreMessages({ ses_c: [] })
+setSessionID("ses_c")
+await settle()
+
+// Live turn lands on ses_c: 800/(800+200) = 80.0%, gamma-acp
+emitV2({
+  type: "session.step.started",
+  created: now - 4_000,
+  data: {
+    sessionID: "ses_c",
+    assistantMessageID: "msg_c_live",
+    agent: "build",
+    model: { id: "gamma-acp", providerID: "acp" },
+    started: now - 4_000,
+  },
+})
+emitV2({
+  type: "session.text.started",
+  created: now - 3_100,
+  data: { sessionID: "ses_c", assistantMessageID: "msg_c_live" },
+})
+emitV2({
+  type: "session.step.ended",
+  created: now - 1_000,
+  data: {
+    sessionID: "ses_c",
+    assistantMessageID: "msg_c_live",
+    cost: 0.4,
+    finish: "stop",
+    tokens: { input: 200, output: 300, reasoning: 0, cache: { read: 800, write: 0 } },
+  },
+})
+const frameC1 = await settle()
+
+// Switch ses_c -> ses_b -> ses_c (ACP server replays tokenless msg_rep_a_1)
+setStoreMessages({ ses_b: [msgB] })
+setSessionID("ses_b")
+await settle()
+setStoreMessages({ ses_c: dbMessages.get("ses_c") ?? [] })
+setSessionID("ses_c")
+const frameC2 = await settle()
+
+console.log(JSON.stringify({ pluginId: mod.default.id, frameA1, frameB, frameA2, frameC1, frameC2 }))
 process.exit(0)

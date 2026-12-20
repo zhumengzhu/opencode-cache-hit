@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { loadSessionMessages, SESSION_MESSAGE_LIMIT } from "../src/session-messages.ts"
+import {
+  hasMessageUsage,
+  loadSessionMessages,
+  resolveStickyHistory,
+  SESSION_MESSAGE_LIMIT,
+} from "../src/session-messages.ts"
 
 const fallback = [{ role: "assistant", id: "mirror", tokens: { input: 1 } }]
 
@@ -76,5 +81,36 @@ describe("loadSessionMessages", () => {
     expect(result.status).toBe("unavailable")
     expect(result.source).toBe("mirror")
     expect(result.reason).toBe("missing-client")
+  })
+})
+
+describe("resolveStickyHistory", () => {
+  const liveMsg = {
+    id: "msg_live_1",
+    role: "assistant",
+    modelID: "gemini-4-neon",
+    providerID: "acp",
+    time: { created: 1000, completed: 5000 },
+    tokens: { input: 100, output: 200, reasoning: 0, cache: { read: 900, write: 0 } },
+    cost: 0.25,
+  }
+  const tokenlessReplay = {
+    id: "msg_rep_a_1",
+    role: "assistant",
+    modelID: "gemini-4-neon-high",
+    providerID: "gemini-4-neon-high",
+    time: { created: 9000, completed: 9000 },
+  }
+
+  test("keeps cached live messages when server replay rows carry no token usage", () => {
+    expect(hasMessageUsage([tokenlessReplay])).toBe(false)
+    expect(hasMessageUsage([liveMsg])).toBe(true)
+    expect(resolveStickyHistory([tokenlessReplay], [liveMsg])).toEqual([liveMsg])
+    expect(resolveStickyHistory([], [liveMsg])).toEqual([liveMsg])
+  })
+
+  test("prefers server messages whenever they carry real usage", () => {
+    const serverMsg = { ...liveMsg, id: "msg_srv_2", tokens: { input: 50, output: 80, cache: { read: 450, write: 0 } } }
+    expect(resolveStickyHistory([serverMsg], [liveMsg])).toEqual([serverMsg])
   })
 })
