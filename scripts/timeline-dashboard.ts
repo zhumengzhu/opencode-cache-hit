@@ -1362,20 +1362,26 @@ if (LIVE_MODE) {
 </script>
 </body>
 </html>`
-  const replacements: Array<[string, string]> = [
+  const replacements = new Map<string, string>([
     ["TMPL_LIVE_BAR", liveBarHtml],
     ["TMPL_DATA", jsonData],
     ["TMPL_LIVE_MODE", live ? "true" : "false"],
     ["TMPL_INITIAL_ETAG", jsonInitialEtag],
     ["TMPL_INITIAL_CURSOR", jsonInitialCursor],
     ["TMPL_COST", jsonCost],
-  ]
-  for (const [token, value] of replacements) {
-    const pieces = template.split(token)
-    if (pieces.length !== 2) throw new Error(`${token} placeholder count mismatch`)
-    template = pieces[0] + value + pieces[1]
+  ])
+  const seen = new Set<string>()
+  const rendered = template.replace(/TMPL_[A-Z_]+/g, (token) => {
+    const value = replacements.get(token)
+    if (value === undefined) throw new Error(`Unknown placeholder: ${token}`)
+    if (seen.has(token)) throw new Error(`${token} placeholder count mismatch`)
+    seen.add(token)
+    return value
+  })
+  for (const token of replacements.keys()) {
+    if (!seen.has(token)) throw new Error(`${token} placeholder count mismatch`)
   }
-  return template
+  return rendered
 }
 
 export function loadCostContext(pluginConfig?: PluginConfig): {
