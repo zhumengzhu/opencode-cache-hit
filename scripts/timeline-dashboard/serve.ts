@@ -86,7 +86,6 @@ type RecordSet = {
   indexByKey: Map<string, number>
   merge: (record: LlmCallRecord) => "inserted" | "updated" | "ignored"
   resort: () => void
-  clear: () => void
 }
 
 function createRecordSet(): RecordSet {
@@ -104,12 +103,15 @@ function createRecordSet(): RecordSet {
         if (key) set.indexByKey.set(key, i)
       }
     },
-    clear() {
-      set.records = []
-      set.indexByKey = new Map()
-    },
   }
   return set
+}
+
+function cloneRecordSet(source: RecordSet): RecordSet {
+  const copy = createRecordSet()
+  copy.records = source.records.slice()
+  copy.indexByKey = new Map(source.indexByKey)
+  return copy
 }
 
 type FileCacheEntry = {
@@ -141,11 +143,18 @@ type ConfigSnapshot = {
   cost: CostDisplayEmbed
 }
 
-async function readIncrementalRange(
+export type RangeReadResult = {
+  newRecords: LlmCallRecord[]
+  parsedBytes: number
+}
+
+export type RangeReader = (path: string, startBytes: number, totalSize: number) => Promise<RangeReadResult>
+
+export async function readIncrementalRange(
   path: string,
   startBytes: number,
   totalSize: number,
-): Promise<{ newRecords: LlmCallRecord[]; parsedBytes: number }> {
+): Promise<RangeReadResult> {
   if (totalSize <= startBytes) return { newRecords: [], parsedBytes: startBytes }
   const buf = new Uint8Array(await Bun.file(path).slice(startBytes, totalSize).arrayBuffer())
   const lastNl = buf.lastIndexOf(0x0a)
@@ -184,125 +193,171 @@ function parseSinceCursor(since: string | null): { instanceId: string; gen: numb
   return { instanceId: m[1], gen: Number(m[2]), seq: Number(m[3]) }
 }
 
-async function syncFileCacheEntry(
+type StagedFileEntry = {
+  entry: FileCacheEntry | null
+  changedRecords: LlmCallRecord[]
+}
+
+export type DynamicCostInjector = (
+  records: LlmCallRecord[],
+  providers: ReadonlyArray<ProviderInfo>,
+  rules: PluginConfig["dynamicPricing"],
+) => number
+
+type StoreState = {
+  lastConfigSig: string
+  cachedPluginConfig: PluginConfig | null
+  cachedProviders: ProviderInfo[]
+  cachedCost: CostDisplayEmbed | null
+  fileCache: Map<string, FileCacheEntry>
+  globalSet: RecordSet
+  generation: number
+  seq: number
+  deltaLog: DeltaEntry[]
+  snapshot: Snapshot | null
+  lastStatSig: string
+}
+
+async function stageFileCacheEntry(
   path: string,
   stat: FileStatInfo | undefined,
-  fileCache: Map<string, FileCacheEntry>,
+  prev: FileCacheEntry | undefined,
   cfg: ConfigSnapshot,
   injectNewCosts: boolean,
-): Promise<LlmCallRecord[]> {
+  readRange: RangeReader,
+  injectCosts: DynamicCostInjector,
+): Promise<StagedFileEntry | null> {
   if (!stat || stat.size < 0) {
-    fileCache.delete(path)
-    return []
+    return prev ? { entry: null, changedRecords: [] } : null
   }
-  const prev = fileCache.get(path)
   if (prev && prev.ino === stat.ino && prev.size === stat.size && prev.mtimeMs === stat.mtimeMs) {
-    return []
+    return null
   }
   if (!prev || prev.ino !== stat.ino || stat.size < prev.parsedBytes) {
-    const { newRecords, parsedBytes } = await readIncrementalRange(path, 0, stat.size)
+    const { newRecords, parsedBytes } = await readRange(path, 0, stat.size)
     if (injectNewCosts) {
-      injectDynamicCosts(newRecords, cfg.providers, cfg.pluginConfig.dynamicPricing)
+      injectCosts(newRecords, cfg.providers, cfg.pluginConfig.dynamicPricing)
     }
     const data = createRecordSet()
     for (const r of newRecords) data.merge(r)
-    fileCache.set(path, {
-      ino: stat.ino,
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-      parsedBytes,
-      data,
-    })
-    return data.records
+    return {
+      entry: { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, parsedBytes, data },
+      changedRecords: data.records,
+    }
   }
   if (stat.size > prev.parsedBytes) {
-    const { newRecords, parsedBytes } = await readIncrementalRange(path, prev.parsedBytes, stat.size)
+    const { newRecords, parsedBytes } = await readRange(path, prev.parsedBytes, stat.size)
     if (injectNewCosts) {
-      injectDynamicCosts(newRecords, cfg.providers, cfg.pluginConfig.dynamicPricing)
+      injectCosts(newRecords, cfg.providers, cfg.pluginConfig.dynamicPricing)
     }
-    for (const r of newRecords) prev.data.merge(r)
-    prev.size = stat.size
-    prev.mtimeMs = stat.mtimeMs
-    prev.parsedBytes = parsedBytes
-    return newRecords
+    const data = cloneRecordSet(prev.data)
+    for (const r of newRecords) data.merge(r)
+    return {
+      entry: { ...prev, size: stat.size, mtimeMs: stat.mtimeMs, parsedBytes, data },
+      changedRecords: newRecords,
+    }
   }
-  prev.size = stat.size
-  prev.mtimeMs = stat.mtimeMs
-  return []
+  return {
+    entry: { ...prev, size: stat.size, mtimeMs: stat.mtimeMs },
+    changedRecords: [],
+  }
 }
 
-function createSnapshotStore(patterns: string[]) {
-  let lastConfigSig = ""
-  let cachedPluginConfig: PluginConfig | null = null
-  let cachedProviders: ProviderInfo[] = []
-  let cachedCost: CostDisplayEmbed | null = null
-
-  const fileCache = new Map<string, FileCacheEntry>()
-  const globalSet = createRecordSet()
+function createSnapshotStore(
+  patterns: string[],
+  readRange: RangeReader = readIncrementalRange,
+  injectCosts: DynamicCostInjector = injectDynamicCosts,
+) {
   const instanceId = crypto.randomUUID()
-  let generation = 1
-  let seq = 0
-  let deltaLog: DeltaEntry[] = []
-
-  let cachedSnapshot: Snapshot | null = null
-  let lastStatSig = ""
+  let state: StoreState = {
+    lastConfigSig: "",
+    cachedPluginConfig: null,
+    cachedProviders: [],
+    cachedCost: null,
+    fileCache: new Map(),
+    globalSet: createRecordSet(),
+    generation: 1,
+    seq: 0,
+    deltaLog: [],
+    snapshot: null,
+    lastStatSig: "",
+  }
   let inFlight: Promise<Snapshot> | null = null
 
-  function ensureConfigCache(): ConfigSnapshot {
+  function readConfigSnapshot(current: StoreState): ConfigSnapshot {
     const configSig = formatStatSig(statFiles(configWatchPaths()))
-    const changed = configSig !== lastConfigSig || !cachedPluginConfig || !cachedCost
-    if (changed) {
-      cachedPluginConfig = loadPluginConfig()
-      cachedProviders = loadOpencodeProviders()
-      cachedCost = loadCostContext(cachedPluginConfig).embed
-      lastConfigSig = configSig
+    const changed = configSig !== current.lastConfigSig || !current.cachedPluginConfig || !current.cachedCost
+    if (!changed) {
+      return {
+        configSig,
+        changed,
+        pluginConfig: current.cachedPluginConfig!,
+        providers: current.cachedProviders,
+        cost: current.cachedCost!,
+      }
     }
-    return {
-      configSig,
-      changed,
-      pluginConfig: cachedPluginConfig!,
-      providers: cachedProviders,
-      cost: cachedCost!,
-    }
+    const pluginConfig = loadPluginConfig()
+    const providers = loadOpencodeProviders()
+    const cost = loadCostContext(pluginConfig).embed
+    return { configSig, changed, pluginConfig, providers, cost }
   }
 
-  function rebuildGlobalRecords(paths: string[], recomputeAllCosts: boolean, cfg: ConfigSnapshot): void {
-    globalSet.clear()
+  function rebuildGlobalRecords(
+    next: StoreState,
+    paths: string[],
+    recomputeAllCosts: boolean,
+    cfg: ConfigSnapshot,
+  ): void {
+    if (recomputeAllCosts) {
+      // Clone records before clearing/recomputing dynCost so committed snapshots stay immutable.
+      const recomputed = new Map(next.fileCache)
+      for (const p of paths) {
+        const entry = next.fileCache.get(p)
+        if (!entry) continue
+        const data = cloneRecordSet(entry.data)
+        data.records = data.records.map((r) => {
+          const copy = { ...r }
+          delete copy.dynCost
+          return copy
+        })
+        injectCosts(data.records, cfg.providers, cfg.pluginConfig.dynamicPricing)
+        recomputed.set(p, { ...entry, data })
+      }
+      next.fileCache = recomputed
+    }
+    const rebuilt = createRecordSet()
     for (const p of paths) {
-      const entry = fileCache.get(p)
+      const entry = next.fileCache.get(p)
       if (!entry) continue
-      if (recomputeAllCosts) {
-        for (const r of entry.data.records) {
-          delete r.dynCost
-        }
-        injectDynamicCosts(entry.data.records, cfg.providers, cfg.pluginConfig.dynamicPricing)
-      }
       for (const r of entry.data.records) {
-        globalSet.merge(r)
+        rebuilt.merge(r)
       }
     }
-    globalSet.resort()
+    rebuilt.resort()
+    next.globalSet = rebuilt
   }
 
-  function mergeIncrementalRecords(records: LlmCallRecord[]): void {
+  function mergeIncrementalRecords(next: StoreState, records: LlmCallRecord[]): void {
     let needsResort = false
     for (const r of records) {
       const prevTailKey =
-        globalSet.records.length > 0 ? sortKey(globalSet.records[globalSet.records.length - 1]) : -Infinity
-      const status = globalSet.merge(r)
+        next.globalSet.records.length > 0
+          ? sortKey(next.globalSet.records[next.globalSet.records.length - 1])
+          : -Infinity
+      const status = next.globalSet.merge(r)
       if (status === "ignored") continue
-      deltaLog.push({ seq: ++seq, record: r })
+      next.deltaLog.push({ seq: ++next.seq, record: r })
       if (status === "updated" || sortKey(r) < prevTailKey) {
         needsResort = true
       }
     }
-    if (needsResort) globalSet.resort()
-    if (deltaLog.length > MAX_DELTA_LOG) {
-      deltaLog.splice(0, deltaLog.length - MAX_DELTA_LOG)
+    if (needsResort) next.globalSet.resort()
+    if (next.deltaLog.length > MAX_DELTA_LOG) {
+      next.deltaLog.splice(0, next.deltaLog.length - MAX_DELTA_LOG)
     }
   }
 
-  function parsedLogSig(paths: string[]): string {
+  function parsedLogSig(fileCache: Map<string, FileCacheEntry>, paths: string[]): string {
     return paths
       .map((p) => {
         const e = fileCache.get(p)
@@ -311,54 +366,82 @@ function createSnapshotStore(patterns: string[]) {
       .join("|")
   }
 
-  async function loadSnapshot(paths: string[], preStats: FileStatInfo[], preStatSig: string): Promise<Snapshot> {
-    const cfg = ensureConfigCache()
+  async function loadSnapshot(
+    paths: string[],
+    preStats: FileStatInfo[],
+    preStatSig: string,
+  ): Promise<{ nextState: StoreState; snapshot: Snapshot }> {
+    const current = state
+    const cfg = readConfigSnapshot(current)
     const pathSet = new Set(paths)
     const statByPath = new Map(preStats.map((s) => [s.path, s]))
 
-    let removed = false
-    for (const tracked of fileCache.keys()) {
-      if (!pathSet.has(tracked)) removed = true
+    // Every refresh works exclusively on this copy; nothing below mutates committed state.
+    const next: StoreState = {
+      ...current,
+      lastConfigSig: cfg.configSig,
+      cachedPluginConfig: cfg.pluginConfig,
+      cachedProviders: cfg.providers,
+      cachedCost: cfg.cost,
+      fileCache: new Map(current.fileCache),
+      globalSet: cloneRecordSet(current.globalSet),
+      deltaLog: current.deltaLog.slice(),
     }
+
+    const staleTracked: string[] = []
+    for (const tracked of current.fileCache.keys()) {
+      if (!pathSet.has(tracked)) staleTracked.push(tracked)
+    }
+    for (const path of staleTracked) next.fileCache.delete(path)
+    const missingTracked = preStats.some((s) => s.size < 0 && current.fileCache.has(s.path))
+    const removed = staleTracked.length > 0 || missingTracked
 
     const truncatedOrRotated = preStats.some((s) => {
       if (s.size < 0) return false
-      const prev = fileCache.get(s.path)
+      const prev = current.fileCache.get(s.path)
       return Boolean(prev && (prev.ino !== s.ino || s.size < prev.parsedBytes))
     })
 
-    const fullRebuild = !cachedSnapshot || cfg.changed || removed || truncatedOrRotated
-    if (fullRebuild && cachedSnapshot) {
-      generation++
-      seq = 0
-      deltaLog = []
-    }
-    for (const tracked of [...fileCache.keys()]) {
-      if (!pathSet.has(tracked)) fileCache.delete(tracked)
-    }
-
+    const fullRebuild = !current.snapshot || cfg.changed || removed || truncatedOrRotated
     const changedAcrossFiles: LlmCallRecord[] = []
+
     for (const p of paths) {
-      const added = await syncFileCacheEntry(p, statByPath.get(p), fileCache, cfg, !cfg.changed)
-      if (!fullRebuild && added.length > 0) changedAcrossFiles.push(...added)
+      const change = await stageFileCacheEntry(
+        p,
+        statByPath.get(p),
+        next.fileCache.get(p),
+        cfg,
+        !cfg.changed,
+        readRange,
+        injectCosts,
+      )
+      if (!change) continue
+      if (change.entry) next.fileCache.set(p, change.entry)
+      else next.fileCache.delete(p)
+      if (!fullRebuild) changedAcrossFiles.push(...change.changedRecords)
     }
 
     if (fullRebuild) {
-      rebuildGlobalRecords(paths, cfg.changed, cfg)
+      if (current.snapshot) {
+        next.generation = current.generation + 1
+        next.seq = 0
+        next.deltaLog = []
+      }
+      rebuildGlobalRecords(next, paths, cfg.changed, cfg)
     } else if (changedAcrossFiles.length > 0) {
-      mergeIncrementalRecords(changedAcrossFiles)
+      mergeIncrementalRecords(next, changedAcrossFiles)
     }
 
     const snapshot: Snapshot = {
-      etag: computeEtag(parsedLogSig(paths), cfg.configSig),
-      cursor: `${instanceId}:${generation}:${seq}`,
-      records: globalSet.records,
+      etag: computeEtag(parsedLogSig(next.fileCache, paths), cfg.configSig),
+      cursor: `${instanceId}:${next.generation}:${next.seq}`,
+      records: next.globalSet.records,
       cost: cfg.cost,
       updatedAt: new Date().toISOString(),
     }
-    cachedSnapshot = snapshot
-    lastStatSig = preStatSig
-    return snapshot
+    next.snapshot = snapshot
+    next.lastStatSig = preStatSig
+    return { nextState: next, snapshot }
   }
 
   async function getSnapshot(): Promise<Snapshot> {
@@ -368,10 +451,13 @@ function createSnapshotStore(patterns: string[]) {
       const preStats = statFiles(paths)
       const preConfigSig = formatStatSig(statFiles(configWatchPaths()))
       const preStatSig = `${formatStatSig(preStats)}||${preConfigSig}`
-      if (cachedSnapshot && preStatSig === lastStatSig) {
-        return cachedSnapshot
+      if (state.snapshot && preStatSig === state.lastStatSig) {
+        return state.snapshot
       }
-      return loadSnapshot(paths, preStats, preStatSig)
+      const { nextState, snapshot } = await loadSnapshot(paths, preStats, preStatSig)
+      // Single atomic commit of config, file cache, global records, delta log, and snapshot.
+      state = nextState
+      return snapshot
     })().finally(() => {
       inFlight = null
     })
@@ -380,18 +466,18 @@ function createSnapshotStore(patterns: string[]) {
 
   function deltaRecordsSince(sinceParam: string | null): { mode: "full" | "delta"; records: LlmCallRecord[] } {
     const parsed = parseSinceCursor(sinceParam)
-    if (!parsed || parsed.instanceId !== instanceId || parsed.gen !== generation) {
-      return { mode: "full", records: globalSet.records }
+    if (!parsed || parsed.instanceId !== instanceId || parsed.gen !== state.generation) {
+      return { mode: "full", records: state.globalSet.records }
     }
-    if (parsed.seq === seq) {
+    if (parsed.seq === state.seq) {
       return { mode: "delta", records: [] }
     }
-    const minAvailable = deltaLog.length > 0 ? deltaLog[0].seq - 1 : seq
-    if (parsed.seq > seq || parsed.seq < minAvailable) {
-      return { mode: "full", records: globalSet.records }
+    const minAvailable = state.deltaLog.length > 0 ? state.deltaLog[0].seq - 1 : state.seq
+    if (parsed.seq > state.seq || parsed.seq < minAvailable) {
+      return { mode: "full", records: state.globalSet.records }
     }
     const deduped = createRecordSet()
-    for (const entry of deltaLog) {
+    for (const entry of state.deltaLog) {
       if (entry.seq <= parsed.seq) continue
       deduped.merge(entry.record)
     }
@@ -404,9 +490,15 @@ function createSnapshotStore(patterns: string[]) {
 export function createDashboardFetch(options: {
   patterns: string[]
   host?: string
+  readRange?: RangeReader
+  injectCosts?: DynamicCostInjector
 }): (req: Request) => Promise<Response> {
   const enforceLoopbackHost = isLoopbackHost(options.host ?? "127.0.0.1")
-  const store = createSnapshotStore(options.patterns)
+  const store = createSnapshotStore(
+    options.patterns,
+    options.readRange ?? readIncrementalRange,
+    options.injectCosts ?? injectDynamicCosts,
+  )
 
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url)
