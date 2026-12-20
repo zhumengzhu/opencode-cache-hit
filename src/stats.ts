@@ -53,6 +53,27 @@ export function aggregateSessionFromMessages(messages: readonly AssistantMessage
   return { model, providerID, input, output, reasoning, cacheRead, cacheWrite, cost }
 }
 
+const ADDITIVE_SESSION_FIELDS = ["input", "output", "reasoning", "cacheRead", "cacheWrite", "cost"] as const
+
+/**
+ * Reconcile the DB-level session aggregate against message-derived totals.
+ * - No base stats → messages are the only source.
+ * - A message source that exceeds the base in ANY additive field proves the
+ *   base is stale/incomplete, so the whole message snapshot wins rather than
+ *   mixing fields from two snapshots. An incomplete history can still provide
+ *   that proof; a subset that does not exceed the base never displaces it.
+ */
+export function reconcileMainSessionSnapshot(
+  base: SessionSnapshot,
+  messageTotals: SessionSnapshot,
+): SessionSnapshot {
+  if (!mainSessionHasStats(base)) return messageTotals
+  const staleBase = ADDITIVE_SESSION_FIELDS.some(
+    (field) => messageTotals[field] > base[field] + 1e-9,
+  )
+  return staleBase ? messageTotals : base
+}
+
 export function toSubAgentSummary(
   id: string,
   snap: SessionSnapshot,
@@ -149,6 +170,53 @@ export function isInteractiveAssistantMessage(msg: AssistantMessage): boolean {
   return msg.summary !== true && msg.agent !== "compaction"
 }
 
+/** Any positive token or cost field, including an input-only turn. */
+export function messageHasUsage(msg: AssistantMessage): boolean {
+  if (msg.role !== "assistant" || !isInteractiveAssistantMessage(msg)) return false
+  const t = msg.tokens
+  return (
+    (t?.input ?? 0) > 0 ||
+    (t?.output ?? 0) > 0 ||
+    (t?.reasoning ?? 0) > 0 ||
+    (t?.cache?.read ?? 0) > 0 ||
+    (t?.cache?.write ?? 0) > 0 ||
+    (msg.cost ?? 0) > 0
+  )
+}
+
+/**
+ * Usage that proves a call actually consumed or produced model output/cache.
+ * Input-only rows can be replay stubs or aborted requests, so they must not
+ * shadow a call with real cache/output metrics when selecting active metrics.
+ */
+export function messageHasNonInputUsage(msg: AssistantMessage): boolean {
+  if (msg.role !== "assistant" || !isInteractiveAssistantMessage(msg)) return false
+  const t = msg.tokens
+  return (
+    (t?.output ?? 0) > 0 ||
+    (t?.reasoning ?? 0) > 0 ||
+    (t?.cache?.read ?? 0) > 0 ||
+    (t?.cache?.write ?? 0) > 0 ||
+    (msg.cost ?? 0) > 0
+  )
+}
+
+/**
+ * Rows that drive the active Model/TTL and per-turn Hit: prefer non-input
+ * usage, then any usage, then the interactive rows as-is. History keeps every
+ * row; only these metric drivers are narrowed.
+ */
+export function selectMetricAssistantMessages(messages: readonly AssistantMessage[]): AssistantMessage[] {
+  const interactive = messages.filter(
+    (msg) => msg.role === "assistant" && isInteractiveAssistantMessage(msg),
+  )
+  const withNonInput = interactive.filter(messageHasNonInputUsage)
+  if (withNonInput.length > 0) return withNonInput
+  const withUsage = interactive.filter(messageHasUsage)
+  if (withUsage.length > 0) return withUsage
+  return interactive
+}
+
 export function messageLineageKey(msg: AssistantMessage): string {
   return msg.providerID && msg.modelID ? `${msg.providerID}:${msg.modelID}` : UNKNOWN_LINEAGE_KEY
 }
@@ -180,8 +248,7 @@ export function perMessageHitPercent(msg: AssistantMessage): number | null {
  * Skips summary and compaction assistant messages — not full LLM pricing turns.
  */
 export function computePerCallHitTrend(messages: readonly AssistantMessage[]): PerCallHitTrend {
-  const calls = messages
-    .filter((msg) => msg.role === "assistant" && isInteractiveAssistantMessage(msg))
+  const calls = selectMetricAssistantMessages(messages)
     .slice()
     .sort(compareAssistantMessages)
     .map((msg) => ({

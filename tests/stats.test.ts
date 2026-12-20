@@ -11,6 +11,7 @@ import {
   toSubAgentSummary,
   aggregateSubAgents,
   withModelFallback,
+  reconcileMainSessionSnapshot,
 } from "../src/stats.ts"
 import type { SubAgentSummary } from "../src/types.ts"
 
@@ -80,6 +81,49 @@ describe("aggregateSessionFromMessages", () => {
   })
 })
 
+describe("reconcileMainSessionSnapshot", () => {
+  const messageTotals = {
+    ...emptySessionSnapshot(),
+    model: "messages-model",
+    input: 100,
+    output: 20,
+    reasoning: 5,
+    cacheRead: 900,
+    cacheWrite: 10,
+    cost: 0.25,
+  }
+
+  test("uses complete message totals when the session aggregate is stale in any additive field", () => {
+    const staleCost = { ...emptySessionSnapshot(), input: 500, cost: 0 }
+    expect(reconcileMainSessionSnapshot(staleCost, messageTotals).cost).toBe(0.25)
+
+    const staleReasoning = { ...emptySessionSnapshot(), reasoning: 1, cost: 1 }
+    expect(reconcileMainSessionSnapshot(staleReasoning, messageTotals).reasoning).toBe(5)
+
+    const staleWrite = { ...emptySessionSnapshot(), cacheWrite: 1, cost: 1 }
+    expect(reconcileMainSessionSnapshot(staleWrite, messageTotals).cacheWrite).toBe(10)
+  })
+
+  test("keeps the base when it dominates even an incomplete message subset", () => {
+    const completeBase = {
+      ...emptySessionSnapshot(),
+      input: 500,
+      output: 20,
+      reasoning: 5,
+      cacheRead: 900,
+      cacheWrite: 10,
+      cost: 0.25,
+    }
+    expect(reconcileMainSessionSnapshot(completeBase, messageTotals)).toBe(completeBase)
+    const staleBase = { ...emptySessionSnapshot(), input: 1 }
+    expect(reconcileMainSessionSnapshot(staleBase, messageTotals)).toEqual(messageTotals)
+  })
+
+  test("uses message totals when session.get has no stats yet", () => {
+    expect(reconcileMainSessionSnapshot(emptySessionSnapshot(), messageTotals)).toBe(messageTotals)
+  })
+})
+
 describe("cacheHitRatio", () => {
   test("computes ratio", () => {
     expect(cacheHitRatio(800, 200)).toBe(0.8)
@@ -126,8 +170,8 @@ describe("perMessageHitPercent", () => {
 describe("computePerCallHitTrend", () => {
   test("trend between last two assistant turns", () => {
     const r = computePerCallHitTrend([
-      { role: "assistant", tokens: { input: 100, cache: { read: 0 } } },
-      { role: "assistant", tokens: { input: 10, cache: { read: 90 } } },
+      { role: "assistant", tokens: { input: 100, output: 1, cache: { read: 0 } } },
+      { role: "assistant", tokens: { input: 10, output: 1, cache: { read: 90 } } },
     ])
     expect(r.hitPercent).toBeCloseTo(90, 5)
     expect(r.trendPercent).toBeCloseTo(90, 5)
@@ -137,8 +181,18 @@ describe("computePerCallHitTrend", () => {
 
   test("does not compare different model lineages", () => {
     const r = computePerCallHitTrend([
-      { role: "assistant", providerID: "openai", modelID: "gpt-sol", tokens: { input: 100, cache: { read: 0 } } },
-      { role: "assistant", providerID: "openai", modelID: "gpt-luna", tokens: { input: 10, cache: { read: 90 } } },
+      {
+        role: "assistant",
+        providerID: "openai",
+        modelID: "gpt-sol",
+        tokens: { input: 100, output: 1, cache: { read: 0 } },
+      },
+      {
+        role: "assistant",
+        providerID: "openai",
+        modelID: "gpt-luna",
+        tokens: { input: 10, output: 1, cache: { read: 90 } },
+      },
     ])
     expect(r.hitPercent).toBeCloseTo(90, 5)
     expect(r.trendPercent).toBe(0)
@@ -148,13 +202,54 @@ describe("computePerCallHitTrend", () => {
 
   test("shows a trend after two calls on the new lineage", () => {
     const r = computePerCallHitTrend([
-      { role: "assistant", providerID: "openai", modelID: "gpt-sol", tokens: { input: 100, cache: { read: 0 } } },
-      { role: "assistant", providerID: "openai", modelID: "gpt-luna", tokens: { input: 10, cache: { read: 90 } } },
-      { role: "assistant", providerID: "openai", modelID: "gpt-luna", tokens: { input: 50, cache: { read: 50 } } },
+      {
+        role: "assistant",
+        providerID: "openai",
+        modelID: "gpt-sol",
+        tokens: { input: 100, output: 1, cache: { read: 0 } },
+      },
+      {
+        role: "assistant",
+        providerID: "openai",
+        modelID: "gpt-luna",
+        tokens: { input: 10, output: 1, cache: { read: 90 } },
+      },
+      {
+        role: "assistant",
+        providerID: "openai",
+        modelID: "gpt-luna",
+        tokens: { input: 50, output: 1, cache: { read: 50 } },
+      },
     ])
     expect(r.trendPercent).toBeCloseTo(-40, 5)
     expect(r.hasTrend).toBe(true)
     expect(r.state).toBe("steady")
+  })
+
+  test("a newer input-only replay stub does not shadow a measured call", () => {
+    const r = computePerCallHitTrend([
+      {
+        role: "assistant",
+        providerID: "openai",
+        modelID: "gpt-sol",
+        tokens: { input: 100, output: 5, cache: { read: 0 } },
+      },
+      {
+        role: "assistant",
+        providerID: "openai",
+        modelID: "gpt-luna",
+        tokens: { input: 10, output: 5, cache: { read: 90 } },
+      },
+      {
+        role: "assistant",
+        providerID: "stub",
+        modelID: "stub",
+        time: { created: 9000, completed: 9000 },
+        tokens: { input: 1, output: 0, cache: { read: 0 } },
+      },
+    ])
+    expect(r.hitPercent).toBeCloseTo(90, 5)
+    expect(r.state).toBe("switch")
   })
 })
 

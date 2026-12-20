@@ -52,6 +52,28 @@ describe("V1 event mapping", () => {
     expect(mapV1Event("tick", { properties: {} })).toEqual({ type: "tick" })
     expect(mapV1Event("tick", {})).toEqual({ type: "tick" })
   })
+
+  test("session deletion carries the session id", () => {
+    expect(mapV1Event("session-deleted", { properties: { sessionID: "ses_1" } })).toEqual({
+      type: "session-deleted",
+      sessionID: "ses_1",
+    })
+    expect(mapV1Event("session-deleted", { properties: { info: { id: "ses_2" } } })).toEqual({
+      type: "session-deleted",
+      sessionID: "ses_2",
+    })
+    expect(mapV1Event("session-deleted", {})).toBeUndefined()
+  })
+
+  test("message removal carries the session and message ids", () => {
+    expect(mapV1Event("message-removed", { properties: { sessionID: "ses_1", messageID: "msg_1" } })).toEqual({
+      type: "message-removed",
+      sessionID: "ses_1",
+      messageID: "msg_1",
+    })
+    expect(mapV1Event("message-removed", { properties: { sessionID: "ses_1" } })).toBeUndefined()
+    expect(mapV1Event("message-removed", {})).toBeUndefined()
+  })
 })
 
 describe("toTuiApi", () => {
@@ -109,6 +131,15 @@ describe("toTuiApi", () => {
     off()
     fire("message.part.delta", { properties: { messageID: "msg_1", field: "text" } })
     expect(deltas).toEqual([{ type: "delta", messageID: "msg_1", field: "text" }])
+  })
+
+  test("maps V1 message removal into the version-neutral contract", () => {
+    const { api, fire } = fakeV1Api()
+    const tui = toTuiApi(api)
+    const removed: TuiEvent[] = []
+    tui.event.on("message-removed", (event) => removed.push(event))
+    fire("message.removed", { properties: { sessionID: "ses_1", messageID: "msg_1" } })
+    expect(removed).toEqual([{ type: "message-removed", sessionID: "ses_1", messageID: "msg_1" }])
   })
 
   test("forks without provider/part get safe defaults", () => {

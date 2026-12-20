@@ -58,7 +58,7 @@ Two orthogonal price dimensions resolve to the effective per-1M rates shown in t
 
 Lookup fallback chain (`src/dynamic-pricing/lookup.ts`): explicit `levels` → explicit `multipliers` → built-in DeepSeek default → static `state.provider` cost.
 
-- `src/dynamic-pricing/schedule.ts`: timezone-aware window matching (`Intl.DateTimeFormat`), `nextBoundaryMs` drives a `setTimeout`-based refresh in `use-cache-hit-metrics.ts` — no polling.
+- `src/dynamic-pricing/schedule.ts`: timezone-aware window matching (`Intl.DateTimeFormat`), plus early IANA-zone validation so a bad config falls back before pricing; `nextBoundaryMs` drives a `setTimeout`-based refresh in `use-cache-hit-metrics.ts` — no polling.
 - Session cost recompute (`src/dynamic-pricing/recompute.ts`): per message, `msg.time.created` selects the tier, total context (`input + cacheRead`) the context tier; `tokens.input` excludes cache, so cache reads are billed separately at `cacheReadRate`.
 - Sub-agents: `session.list` entries carry `time.created` (`src/session-list.ts` → `child-session-sync.ts`), so each child's cost can be recomputed at its creation time (`recomputeSubAgentCost`).
 - Timeline dashboard (`scripts/timeline-dashboard.ts`): offline recompute reads provider rates from `~/.config/opencode/opencode.json` (JSONC-aware) and injects `dynCost` per `LlmCallRecord` (shown with `≈`, counted in charts/totals).
@@ -136,6 +136,8 @@ The internal contract (`TuiEvent` in `src/types.ts`) is version-neutral; each en
 | `message` | `message.updated` (`properties.info`) | `session.step.started` + `session.step.ended` / `session.step.failed` | One step is one assistant message; the store row contributes the compaction `summary` flag. A failed step has no `finish`, so it maps to `"error"` as V2 projects it |
 | `delta` | `message.part.delta` (`{ messageID, field, delta }`) | `session.text.delta`, `session.reasoning.delta` | Maps the chunk payload to `chars` for the **Now** window; the first chunk provides the TUI-side TTFT fallback and ITL intervals; V1's `field: "tool"` deltas are dropped on purpose (tool parts carry their own timestamps) |
 | `tick` | `message.updated` without `info` | `session.usage.updated` | Refresh only (re-read `session.get()`); carries no message |
+| `session-deleted` | `session.deleted` | `session.deleted` | Drops per-session sticky history and adapter sync markers |
+| `message-removed` | `message.removed` | `message.removed` | Drops the removed message from cached history and the current history signal |
 
 - V2 has no message-level stream event; `session.text.ended` / `session.reasoning.ended` overwrite the accumulated deltas in the adapter's parts cache (the authoritative full value).
 - The host-event surface is one table in `src/v2/adapter.ts`; each of its names must have a payload case in `tests/fixtures/v2-events.ts`. A case delivers host payloads in order and pins the internal events they must produce, in full — so changing which payload field the adapter reads (e.g. `created` → `data.timestamp`) turns that case red. Those payloads are **assumed, not captured**: the host's own timeline output confirms the four fields the adapter depends on (`created`, delta message identity, tool `id`/`name`, `step.ended` `assistantMessageID`), and the event names are confirmed by scanning the shipped OpenCode 2.0.32 CLI binary (every name below is present, and the SDK bus schema's `session.next.*` namespace is absent there). The `step.started` metadata fields and the failure/deletion events are still unconfirmed by observation. A real capture replaces them; they are not evidence about the host.
@@ -219,15 +221,16 @@ Implementation: `agents-view.tsx` calls `formatSubAgentLabel` + `modelRowColor`;
 |------|---------|
 | Main metric history | Direct `session.messages(sid, limit=10000)`; fallback to the TUI mirror — `unavailable` once the 100-message mirror fills, `capped` when the direct history hits 10k |
 | Main fast messages | `createMemo` reads `refreshTick` + the TUI mirror for streaming speed and TTFT |
-| Main snapshot fallback | `session.get?.(sid)` aggregate, then the TUI mirror |
+| Main snapshot reconciliation | `session.get?.(sid)` aggregate reconciled with message totals in `stats.ts`; any additive total exceeding the base proves it stale and switches the whole snapshot, even if the history is capped/unavailable |
+| Sticky history | Per-session bounded message map with pending-local vs server-confirmed rows; complete direct snapshots own confirmed membership, pending rows survive degraded replay, and session/message removal uses invalidation plus tombstones so in-flight responses cannot revive deleted rows |
 | Sub-agent content | `refreshTick` + `childIds` → `session.get?.(cid)` per child; fallback `messages(cid)` |
 | Sub-agent ids | `session.list` callback / debounced refresh on foreign activity |
 
-`sidebar-host` subscribes to `message` / `tick` and bumps `refreshTick` so dependent memos recompute. Main metric totals prefer the DB-level `session.get` aggregate (complete, not capped); lineage buckets use direct history. Streaming speed and TTFT use the TUI mirror. Child totals use `session.get()` when available.
+`sidebar-host` subscribes to `message` / `tick` and bumps `refreshTick` so dependent memos recompute. Main metric totals resolve one session-wide snapshot (`reconcileMainSessionSnapshot`): the DB-level `session.get` aggregate wins when it dominates the message sums; any additive message total exceeding it proves the base is stale and the message totals win, even when history is capped/unavailable. An incomplete subset that does not exceed the base never displaces it. Active lineage prefers the latest call with non-input output/cache usage, then any usage, then interactive rows, so tokenless or input-only replay stubs cannot shadow a real model; it supplies model/provider identity only. Lineage buckets use direct history. Streaming speed and TTFT use the TUI mirror. Child totals use `session.get()` when available.
 
 ### session.get() availability
 
-`session.get()` provides DB-level aggregates (not capped at 100 messages), but was added in [opencode#26644](https://github.com/anomalyco/opencode/pull/26644) (2026-05-12). Forks that split before this commit — including MiMo-Code — lack the method. The main metric path prefers the DB-level `session.get` aggregate; when it is absent or empty it requests direct session messages with a 10,000-message limit. If that request fails once the mirror has filled its 100-message cap, the source is marked `unavailable`; a returned history at the 10,000 limit is marked `capped`. The mirror itself contains at most the 100 most recent messages per call.
+`session.get()` provides DB-level aggregates (not capped at 100 messages), but was added in [opencode#26644](https://github.com/anomalyco/opencode/pull/26644) (2026-05-12). Forks that split before this commit — including MiMo-Code — lack the method. The main metric path prefers the DB-level `session.get` aggregate, but message totals that exceed the aggregate in any additive field prove the base stale and trigger a whole-snapshot fallback (incomplete ACP aggregates are the motivating case). An incomplete message subset that does not exceed the base never displaces it. When `session.get` is absent or empty the path requests direct session messages with a 10,000-message limit. If that request fails once the mirror has filled its 100-message cap, the source is marked `unavailable`; a returned history at the 10,000 limit is marked `capped`. Assistant history is kept in a bounded per-session store with explicit pending-local and server-confirmed rows: pending rows survive degraded replay, matching direct rows confirm them, a later complete direct snapshot can remove absent confirmed rows, and `session.deleted` / `message.removed` invalidate immediately (removal tombstones stop in-flight responses from reviving rows). The mirror itself contains at most the 100 most recent messages per call.
 
 ### Accumulation rules
 
@@ -263,14 +266,14 @@ flowchart TD
 
 ## Hit rate (current)
 
-**Active lineage total (Total Hit)**
+**Session-wide total (Total Hit)**
 
 ```
-Sum input and cache.read over eligible assistant messages in the active provider/model lineage
+Resolve one session-wide snapshot: complete session.get aggregate, or complete message totals when the aggregate is stale in any additive field
 → cacheRead / (cacheRead + input)
 ```
 
-The foldable **Models** section shows one cache ratio and call count per recent lineage. The previous mixed-session aggregate remains available internally for cost fallback, but it is not labeled as the active model's total.
+The active lineage supplies only the model/provider identifier (and cache TTL), preferring the latest non-input-usage call so tokenless or input-only replay rows cannot shadow it. The foldable **Models** section still shows one cache ratio and call count per recent lineage. Assistant history keeps pending-local rows across degraded replay and confirms them against direct snapshots; either a complete direct snapshot or a removal event can retire them.
 
 **Header Hit (per-turn + trend)**
 

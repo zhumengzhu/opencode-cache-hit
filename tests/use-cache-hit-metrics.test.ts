@@ -85,6 +85,138 @@ describe("useCacheHitMetrics", () => {
     })
   })
 
+  test("falls back to complete message totals when stale session.get loses cost/input/reasoning/write fields", () => {
+    const history: AssistantMessage[] = [
+      {
+        id: "m1",
+        role: "assistant",
+        modelID: "alpha",
+        providerID: "prov",
+        time: { created: 1_000, completed: 2_000 },
+        tokens: { input: 100, output: 0, reasoning: 3, cache: { read: 0, write: 7 } },
+        cost: 0.25,
+      },
+    ]
+    const staleBase = { ...emptySessionSnapshot(), input: 500, cost: 0 }
+    createRoot((dispose) => {
+      const m = useCacheHitMetrics({
+        theme: () => ({}),
+        display: DEFAULT_DISPLAY,
+        messages: () => [],
+        metricMessages: () => history,
+        main: () => staleBase,
+        subAgents: () => [],
+        providers: () => [],
+        dynamicPricing: DEFAULT_PLUGIN_CONFIG.dynamicPricing,
+        layout: createPanelLayout({ border: () => true }),
+        firstPartTime: () => new Map(),
+      })
+      expect(m.main().cost).toBe(0.25)
+      expect(m.main().reasoning).toBe(3)
+      expect(m.main().cacheWrite).toBe(7)
+      expect(m.blendedMain().cost).toBe(0.25)
+      dispose()
+    })
+  })
+
+  test("incomplete history keeps a dominating base but still wins when it proves the base stale", () => {
+    const history: AssistantMessage[] = [
+      {
+        id: "m1",
+        role: "assistant",
+        modelID: "alpha",
+        providerID: "prov",
+        time: { created: 1_000, completed: 2_000 },
+        tokens: { input: 100, output: 20, cache: { read: 900, write: 0 } },
+        cost: 0.25,
+      },
+    ]
+    const dominatingBase = { ...emptySessionSnapshot(), input: 500, output: 30, cacheRead: 1000, cost: 0.5 }
+    const staleBase = { ...emptySessionSnapshot(), input: 500, output: 10, cacheRead: 100, cost: 0.5 }
+    for (const status of ["capped", "unavailable"] as const) {
+      createRoot((dispose) => {
+        const dominating = useCacheHitMetrics({
+          theme: () => ({}),
+          display: DEFAULT_DISPLAY,
+          messages: () => [],
+          metricMessages: () => history,
+          metricMessageStatus: () => status,
+          main: () => dominatingBase,
+          subAgents: () => [],
+          providers: () => [],
+          dynamicPricing: DEFAULT_PLUGIN_CONFIG.dynamicPricing,
+          layout: createPanelLayout({ border: () => true }),
+          firstPartTime: () => new Map(),
+        })
+        expect(dominating.main().cacheRead).toBe(1000)
+        expect(dominating.main().cost).toBe(0.5)
+
+        const stale = useCacheHitMetrics({
+          theme: () => ({}),
+          display: DEFAULT_DISPLAY,
+          messages: () => [],
+          metricMessages: () => history,
+          metricMessageStatus: () => status,
+          main: () => staleBase,
+          subAgents: () => [],
+          providers: () => [],
+          dynamicPricing: DEFAULT_PLUGIN_CONFIG.dynamicPricing,
+          layout: createPanelLayout({ border: () => true }),
+          firstPartTime: () => new Map(),
+        })
+        expect(stale.main().output).toBe(20)
+        expect(stale.main().cacheRead).toBe(900)
+        expect(stale.main().cost).toBe(0.25)
+        dispose()
+      })
+    }
+  })
+
+  test("stale-base fallback uses one session-wide scope for totals, cost, and active model identity", () => {
+    const history: AssistantMessage[] = [
+      {
+        id: "old",
+        role: "assistant",
+        modelID: "model-a",
+        providerID: "prov-a",
+        time: { created: 1_000, completed: 2_000 },
+        tokens: { input: 0, output: 10, reasoning: 0, cache: { read: 100, write: 0 } },
+        cost: 0.1,
+      },
+      {
+        id: "active",
+        role: "assistant",
+        modelID: "model-b",
+        providerID: "prov-b",
+        time: { created: 3_000, completed: 4_000 },
+        tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        cost: 0.5,
+      },
+    ]
+    const staleBase = { ...emptySessionSnapshot(), input: 1, cost: 0 }
+    createRoot((dispose) => {
+      const m = useCacheHitMetrics({
+        theme: () => ({}),
+        display: DEFAULT_DISPLAY,
+        messages: () => [],
+        metricMessages: () => history,
+        main: () => staleBase,
+        subAgents: () => [],
+        providers: () => [],
+        dynamicPricing: DEFAULT_PLUGIN_CONFIG.dynamicPricing,
+        layout: createPanelLayout({ border: () => true }),
+        firstPartTime: () => new Map(),
+      })
+      expect(m.main().model).toBe("model-b")
+      expect(m.main().input).toBe(100)
+      expect(m.main().cacheRead).toBe(100)
+      expect(m.main().cost).toBe(0.6)
+      expect(m.blendedMain().cost).toBe(0.6)
+      expect(m.sessionPct()).toBe("50.0%")
+      dispose()
+    })
+  })
+
   test("keeps session.get() for genuinely input-only sessions when messages also have no output or cacheRead", () => {
     const history: AssistantMessage[] = [
       {

@@ -16,9 +16,9 @@ import {
   aggregateSessionFromMessages,
   cacheHitRatio,
   computePerCallHitTrend,
-  emptySessionSnapshot,
   isInteractiveAssistantMessage,
   mainSessionHasStats,
+  reconcileMainSessionSnapshot,
   shortModelName,
 } from "./stats.ts"
 import { activeLineageKey, aggregateLineages, recentLineages } from "./lineage-stats.ts"
@@ -70,49 +70,19 @@ export function useCacheHitMetrics(props: {
   const activeKey = createMemo(() => activeLineageKey(metricInput()))
   const activeLineage = createMemo(() => lineages().find((lineage) => lineage.key === activeKey()))
   const messageTotals = createMemo(() => aggregateSessionFromMessages(metricInput()))
-  // A DB-level session aggregate (session.get) should be >= any subset of its
-  // messages; if loaded messages report more cacheRead or output than base
-  // (e.g. an incomplete ACP session aggregate with input>0 but cacheRead=0,
-  // output=0), fall back to the message-aggregated totals.
-  const baseIsAuthoritative = (base: SessionSnapshot, msgTotals: SessionSnapshot) =>
-    mainSessionHasStats(base) &&
-    msgTotals.cacheRead <= base.cacheRead &&
-    msgTotals.output <= base.output
-
-  // DB-level session aggregate (session.get) when available; fall back to the loaded messages.
-  const blendedMain = createMemo(() => {
-    const base = props.main()
-    const totals = messageTotals()
-    return baseIsAuthoritative(base, totals) ? base : totals
-  })
+  // One session-wide totals snapshot drives tokens, pricing, cost, and Total Hit.
+  const resolvedMain = createMemo(() => reconcileMainSessionSnapshot(props.main(), messageTotals()))
+  const blendedMain = resolvedMain
+  // Active lineage contributes model/provider identity only; totals stay session-wide.
   const main = createMemo<SessionSnapshot>(() => {
-    const base = props.main()
-    const totals = messageTotals()
+    const totals = resolvedMain()
     const active = activeLineage()
-    if (baseIsAuthoritative(base, totals)) {
-      // DB-level session aggregate (session.get) is complete regardless of the
-      // message-source cap; keep the active lineage as the Model row identity.
-      return {
-        ...base,
-        lineageKey: active?.key ?? base.lineageKey,
-        model: active?.modelID ?? base.model,
-        providerID: active?.providerID ?? base.providerID,
-      }
+    return {
+      ...totals,
+      lineageKey: active?.key ?? totals.lineageKey,
+      model: active?.modelID || totals.model,
+      providerID: active?.providerID || totals.providerID,
     }
-    if (active) {
-      return {
-        lineageKey: active.key,
-        model: active.modelID,
-        providerID: active.providerID,
-        input: active.input,
-        output: active.output,
-        reasoning: active.reasoning,
-        cacheRead: active.cacheRead,
-        cacheWrite: active.cacheWrite,
-        cost: active.cost,
-      }
-    }
-    return totals
   })
   const perCall = createMemo(() => computePerCallHitTrend(metricInput()))
   const sessionRatio = createMemo(() => cacheHitRatio(main().cacheRead, main().input))

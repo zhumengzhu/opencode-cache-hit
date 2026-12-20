@@ -285,6 +285,12 @@ export function createV2Api(ctx: V2Context): V2Api {
       if (!sessionID) return
       synced.delete(sessionID)
       syncing.delete(sessionID)
+      emit({ type: "session-deleted", sessionID })
+    },
+    "message.removed": (event) => {
+      const sessionID = event.data?.sessionID ?? ""
+      const messageID = event.data?.messageID ?? ""
+      if (sessionID && messageID) emit({ type: "message-removed", sessionID, messageID })
     },
   }
   for (const [type, handler] of Object.entries(handlers)) disposers.push(ctx.data.on(type, handler))

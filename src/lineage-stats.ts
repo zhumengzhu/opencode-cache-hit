@@ -4,6 +4,7 @@ import {
   isInteractiveAssistantMessage,
   messageLineageKey,
   perMessageHitPercent,
+  selectMetricAssistantMessages,
 } from "./stats.ts"
 import type { AssistantMessage, LineageBucket } from "./types.ts"
 
@@ -61,8 +62,7 @@ export function aggregateLineages(messages: readonly AssistantMessage[]): Lineag
 }
 
 export function activeLineageKey(messages: readonly AssistantMessage[]): string | undefined {
-  const eligible = messages
-    .filter((message) => message.role === "assistant" && isInteractiveAssistantMessage(message))
+  const eligible = selectMetricAssistantMessages(messages)
     .slice()
     .sort(compareAssistantMessages)
   const last = eligible[eligible.length - 1]

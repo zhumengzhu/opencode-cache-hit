@@ -1,10 +1,21 @@
 import { describe, expect, test } from "bun:test"
 import {
+  getStickyHistory,
   hasMessageUsage,
+  invalidateStickyHistory,
+  invalidateStickyMessage,
+  isCompleteDirectHistory,
   loadSessionMessages,
-  resolveStickyHistory,
+  mergeHistoryMessage,
+  previewStickyHistory,
+  reconcileStickyHistory,
+  recordLiveStickyMessage,
   SESSION_MESSAGE_LIMIT,
+  type StickyHistoryStore,
 } from "../src/session-messages.ts"
+import { activeLineageKey } from "../src/lineage-stats.ts"
+import { messageLineageKey } from "../src/stats.ts"
+import type { AssistantMessage } from "../src/types.ts"
 
 const fallback = [{ role: "assistant", id: "mirror", tokens: { input: 1 } }]
 
@@ -27,6 +38,7 @@ describe("loadSessionMessages", () => {
       status: "complete",
       source: "direct",
     })
+    expect(isCompleteDirectHistory(result)).toBe(true)
   })
 
   test("an incomplete page is capped", async () => {
@@ -52,6 +64,7 @@ describe("loadSessionMessages", () => {
     expect(result.messages).toEqual(fallback)
     expect(result.status).toBe("complete")
     expect(result.source).toBe("mirror")
+    expect(isCompleteDirectHistory(result)).toBe(false)
   })
 
   test("falls back when the direct client is unavailable (below mirror cap → complete)", async () => {
@@ -84,7 +97,7 @@ describe("loadSessionMessages", () => {
   })
 })
 
-describe("resolveStickyHistory", () => {
+describe("sticky history provenance and reconciliation", () => {
   const liveMsg = {
     id: "msg_live_1",
     role: "assistant",
@@ -102,15 +115,190 @@ describe("resolveStickyHistory", () => {
     time: { created: 9000, completed: 9000 },
   }
 
-  test("keeps cached live messages when server replay rows carry no token usage", () => {
+  const inputOnlyStub = {
+    id: "msg_rep_input_only",
+    role: "assistant",
+    modelID: "stub-model",
+    providerID: "stub-provider",
+    time: { created: 9500, completed: 9500 },
+    tokens: { input: 1, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  }
+
+  const rich = {
+    id: "msg_rich",
+    role: "assistant",
+    modelID: "m1",
+    providerID: "p1",
+    time: { created: 1000, completed: 2000 },
+    tokens: { input: 100, output: 200, reasoning: 0, cache: { read: 900, write: 0 } },
+    cost: 0.25,
+  }
+
+  function newStore(): StickyHistoryStore {
+    return new Map()
+  }
+
+  test("pending live rows survive a tokenless replay and keep the active lineage", () => {
+    const store = newStore()
     expect(hasMessageUsage([tokenlessReplay])).toBe(false)
     expect(hasMessageUsage([liveMsg])).toBe(true)
-    expect(resolveStickyHistory([tokenlessReplay], [liveMsg])).toEqual([liveMsg])
-    expect(resolveStickyHistory([], [liveMsg])).toEqual([liveMsg])
+    recordLiveStickyMessage(store, "s1", liveMsg)
+    const merged = reconcileStickyHistory(store, "s1", [tokenlessReplay], true)
+    expect(merged).toContainEqual(liveMsg)
+    expect(merged).toContainEqual(tokenlessReplay)
+    expect(activeLineageKey(merged)).toBe(messageLineageKey(liveMsg))
   })
 
-  test("prefers server messages whenever they carry real usage", () => {
-    const serverMsg = { ...liveMsg, id: "msg_srv_2", tokens: { input: 50, output: 80, cache: { read: 450, write: 0 } } }
-    expect(resolveStickyHistory([serverMsg], [liveMsg])).toEqual([serverMsg])
+  test("an input-only server replay newer than a pending mature live row is filtered", () => {
+    const store = newStore()
+    recordLiveStickyMessage(store, "s1", liveMsg)
+    const merged = reconcileStickyHistory(store, "s1", [inputOnlyStub], true)
+    expect(merged).toEqual([liveMsg])
+    expect(getStickyHistory(store, "s1")).toEqual([liveMsg])
+
+    const confirmedStore = newStore()
+    reconcileStickyHistory(confirmedStore, "s1", [rich], true)
+    const newerUnmatchedStub = { ...inputOnlyStub, id: "msg_other_stub", time: { created: 20_000, completed: 20_000 } }
+    expect(reconcileStickyHistory(confirmedStore, "s1", [rich, newerUnmatchedStub], true)).toEqual([rich])
+  })
+
+  test("cold-start direct history filters an input-only stub newer than a mature row", () => {
+    const store = newStore()
+    const newerStub = { ...inputOnlyStub, time: { created: 20_000, completed: 20_000 } }
+    expect(reconcileStickyHistory(store, "s1", [rich, newerStub], true)).toEqual([rich])
+  })
+
+  test("a same-id input-only replay never overwrites a confirmed rich row", () => {
+    const store = newStore()
+    reconcileStickyHistory(store, "s1", [rich], true)
+    recordLiveStickyMessage(store, "s1", liveMsg)
+    const partialSameId = {
+      ...inputOnlyStub,
+      id: rich.id,
+      time: { created: 20_000, completed: 20_000 },
+    }
+    const merged = reconcileStickyHistory(store, "s1", [partialSameId], true)
+    expect(merged.find((msg) => msg.id === rich.id)).toEqual(rich)
+    expect(merged.find((msg) => msg.id === liveMsg.id)).toEqual(liveMsg)
+  })
+
+  test("a matching server row confirms a pending row, and a later complete snapshot can remove it", () => {
+    const store = newStore()
+    recordLiveStickyMessage(store, "s1", liveMsg)
+    const replaySameId = { ...tokenlessReplay, id: liveMsg.id, time: { created: 9500, completed: 9500 } }
+    expect(reconcileStickyHistory(store, "s1", [replaySameId], true)).toEqual([liveMsg])
+    expect(reconcileStickyHistory(store, "s1", [], false)).toEqual([liveMsg])
+    expect(reconcileStickyHistory(store, "s1", [], true)).toEqual([])
+    expect(getStickyHistory(store, "s1")).toBeUndefined()
+  })
+
+  test("complete server membership removes confirmed rows while incomplete pages keep them", () => {
+    const store = newStore()
+    expect(reconcileStickyHistory(store, "s1", [rich], true)).toEqual([rich])
+    expect(reconcileStickyHistory(store, "s1", [], false)).toEqual([rich])
+    expect(reconcileStickyHistory(store, "s1", [], true)).toEqual([])
+    expect(getStickyHistory(store, "s1")).toBeUndefined()
+  })
+
+  test("the mirror preview overlays pending rows but never prunes and does not cache weak rows", () => {
+    const store = newStore()
+    recordLiveStickyMessage(store, "s1", liveMsg)
+    const preview = previewStickyHistory(store, "s1", [rich, tokenlessReplay, inputOnlyStub])
+    expect(preview.map((msg) => msg.id)).toEqual([
+      liveMsg.id,
+      rich.id,
+      tokenlessReplay.id,
+      inputOnlyStub.id,
+    ])
+    expect(getStickyHistory(store, "s1")?.map((msg) => msg.id)).toEqual([liveMsg.id, rich.id])
+  })
+
+  test("message removal deletes only the targeted sticky row", () => {
+    const store = newStore()
+    recordLiveStickyMessage(store, "s1", liveMsg)
+    recordLiveStickyMessage(store, "s1", rich)
+    invalidateStickyMessage(store, "s1", liveMsg.id)
+    expect(getStickyHistory(store, "s1")?.map((msg) => msg.id)).toEqual([rich.id])
+    invalidateStickyMessage(store, "s1", rich.id)
+    expect(getStickyHistory(store, "s1")).toBeUndefined()
+  })
+
+  test("a live update cannot make a confirmed row survive complete-snapshot removal", () => {
+    const store = newStore()
+    reconcileStickyHistory(store, "s1", [rich], true)
+    recordLiveStickyMessage(store, "s1", { ...rich, time: { created: 1000, completed: 3000 } })
+    expect(reconcileStickyHistory(store, "s1", [], true)).toEqual([])
+    expect(getStickyHistory(store, "s1")).toBeUndefined()
+  })
+
+  test("a removal tombstone prevents an older in-flight response from reviving the row", () => {
+    const store = newStore()
+    invalidateStickyMessage(store, "s1", liveMsg.id)
+    expect(reconcileStickyHistory(store, "s1", [liveMsg], true)).toEqual([])
+    recordLiveStickyMessage(store, "s1", liveMsg)
+    expect(getStickyHistory(store, "s1")).toBeUndefined()
+    invalidateStickyHistory(store, "s1")
+    expect(reconcileStickyHistory(store, "s1", [liveMsg], true)).toEqual([liveMsg])
+  })
+})
+
+describe("sticky message storage and live merge", () => {
+  const rich = {
+    id: "msg_rich",
+    role: "assistant",
+    modelID: "m1",
+    providerID: "p1",
+    time: { created: 1000, completed: 2000 },
+    tokens: { input: 100, output: 200, reasoning: 0, cache: { read: 900, write: 0 } },
+    cost: 0.25,
+  }
+
+  test("mergeHistoryMessage accepts usage corrections that zero a field, but not a tokenless erase", () => {
+    const merged = mergeHistoryMessage([rich], { ...rich, tokens: undefined, cost: 0 })
+    expect(merged).toEqual([rich])
+    const corrected = mergeHistoryMessage([rich], {
+      ...rich,
+      time: { created: 1000, completed: 3000 },
+      cost: 0,
+    })
+    expect(corrected[0]?.cost).toBe(0)
+    expect(corrected[0]?.tokens).toEqual(rich.tokens)
+    const updated = mergeHistoryMessage([rich], {
+      ...rich,
+      time: { created: 1000, completed: 4000 },
+      tokens: { input: 100, output: 250, reasoning: 0, cache: { read: 900, write: 0 } },
+    })
+    expect(updated[0]?.tokens?.output).toBe(250)
+  })
+
+  test("live rows stay bounded and sessions follow LRU order", () => {
+    const store = new Map() as StickyHistoryStore
+    recordLiveStickyMessage(store, "s1", rich, { maxSessions: 2 })
+    recordLiveStickyMessage(store, "s2", rich, { maxSessions: 2 })
+    recordLiveStickyMessage(store, "s1", { ...rich, time: { created: 3000, completed: 4000 } }, { maxSessions: 2 })
+    recordLiveStickyMessage(store, "s3", rich, { maxSessions: 2 })
+    expect([...store.keys()]).toEqual(["s1", "s3"])
+
+    const oneSession = new Map() as StickyHistoryStore
+    for (let i = 0; i < 4; i++) {
+      recordLiveStickyMessage(
+        oneSession,
+        "s1",
+        {
+          ...rich,
+          id: `msg_${i}`,
+          time: { created: i * 1000, completed: i * 1000 + 500 },
+        },
+        { maxMessages: 2 },
+      )
+    }
+    expect(getStickyHistory(oneSession, "s1")?.map((msg) => msg.id)).toEqual(["msg_2", "msg_3"])
+  })
+
+  test("session invalidation drops all rows", () => {
+    const store = new Map() as StickyHistoryStore
+    recordLiveStickyMessage(store, "s1", rich)
+    invalidateStickyHistory(store, "s1")
+    expect(getStickyHistory(store, "s1")).toBeUndefined()
   })
 })

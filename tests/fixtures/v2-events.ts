@@ -221,8 +221,15 @@ export const V2_EVENT_CASES: V2EventCase[] = [
     ],
   },
   {
-    // Nothing is emitted: it only clears the message-sync marker.
+    // Clears the message-sync marker and notifies consumers to drop cached state.
     events: [{ type: "session.deleted", created: 2000, data: { sessionID: SESSION } }],
-    emits: [],
+    emits: [{ type: "session-deleted", sessionID: SESSION }],
+  },
+  {
+    // Removes one cached row without discarding the rest of the session.
+    events: [
+      { type: "message.removed", created: 2100, data: { sessionID: SESSION, messageID: MESSAGE } },
+    ],
+    emits: [{ type: "message-removed", sessionID: SESSION, messageID: MESSAGE }],
   },
 ]

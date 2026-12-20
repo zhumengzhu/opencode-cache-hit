@@ -27,6 +27,8 @@ const V1_EVENT_NAMES: Record<TuiEvent["type"], string> = {
   tick: "message.updated",
   part: "message.part.updated",
   delta: "message.part.delta",
+  "session-deleted": "session.deleted",
+  "message-removed": "message.removed",
 }
 
 /** The subset of the V1 TUI api this plugin reads. */
@@ -132,6 +134,19 @@ export function mapV1Event(type: TuiEvent["type"], event: unknown): TuiEvent | u
   // Only a full message is actionable; anything else on `message.updated` is a
   // refresh tick.
   if (type === "tick") return isRecord(properties?.info) ? undefined : { type: "tick" }
+  if (type === "session-deleted") {
+    const root = isRecord(event) ? event : undefined
+    const info = isRecord(properties?.info)
+      ? properties.info
+      : properties ?? (isRecord(root?.info) ? root.info : root)
+    const sessionID = typeof info?.sessionID === "string" ? info.sessionID : typeof info?.id === "string" ? info.id : ""
+    return sessionID ? { type: "session-deleted", sessionID } : undefined
+  }
+  if (type === "message-removed") {
+    const sessionID = typeof properties?.sessionID === "string" ? properties.sessionID : ""
+    const messageID = typeof properties?.messageID === "string" ? properties.messageID : ""
+    return sessionID && messageID ? { type: "message-removed", sessionID, messageID } : undefined
+  }
   if (!properties) return undefined
   if (type === "part") return mapPart(properties.part)
   if (type === "delta") return mapDelta(properties)

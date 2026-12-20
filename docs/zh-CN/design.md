@@ -58,7 +58,7 @@ flowchart TB
 
 查找回退链（`src/dynamic-pricing/lookup.ts`）：显式 `levels` → 显式 `multipliers` → 内置 DeepSeek 默认 → `state.provider` 静态价。
 
-- `src/dynamic-pricing/schedule.ts`：基于时区的窗口匹配（`Intl.DateTimeFormat`，含 `tzWeekdayOf` 星期判定），`nextBoundaryMs` 星期感知地驱动 `use-cache-hit-metrics.ts` 中 `setTimeout` 精确刷新（周五 18:00 后直达周一 09:00，周末不轮询）——无需轮询。
+- `src/dynamic-pricing/schedule.ts`：基于时区的窗口匹配（`Intl.DateTimeFormat`，含 `tzWeekdayOf` 星期判定）与 IANA 时区预校验（非法配置在计价前回退默认值），`nextBoundaryMs` 星期感知地驱动 `use-cache-hit-metrics.ts` 中 `setTimeout` 精确刷新（周五 18:00 后直达周一 09:00，周末不轮询）——无需轮询。
 - 会话成本重算（`src/dynamic-pricing/recompute.ts`）：逐消息用 `msg.time.created` 选时段、总上下文（`input + cacheRead`）选上下文档；`tokens.input` 不含缓存，缓存命中部分按 `cacheReadRate` 单独计费。
 - 子 agent：`session.list` 条目携带 `time.created`（`src/session-list.ts` → `child-session-sync.ts`），可按子会话创建时刻重算成本（`recomputeSubAgentCost`）。
 - 时间轴看板（`scripts/timeline-dashboard.ts`）：离线重算读取 `~/.config/opencode/opencode.json`（JSONC 感知）的 provider 单价，逐条向 `LlmCallRecord` 注入 `dynCost`（`≈` 展示并计入图表/合计）。
@@ -136,6 +136,8 @@ sequenceDiagram
 | `message` | `message.updated`（`properties.info`） | `session.step.started` + `session.step.ended` / `session.step.failed` | 一个 step 就是一条 assistant 消息；compaction 的 `summary` 标记由 store 行补上。失败的 step 没有 `finish`，按 V2 的投影记为 `"error"` |
 | `delta` | `message.part.delta`（`{ messageID, field, delta }`） | `session.text.delta`、`session.reasoning.delta` | 把 chunk 长度映射为 `chars` 供 **实时** 窗口计量；首个 chunk 提供 TUI 侧 TTFT 兜底与 ITL 间隔；V1 的 `field: "tool"` delta 有意丢弃（tool part 自带时间戳） |
 | `tick` | 无 `info` 的 `message.updated` | `session.usage.updated` | 只做刷新（重读 `session.get()`），不带消息 |
+| `session-deleted` | `session.deleted` | `session.deleted` | 清理该 session 的 sticky 历史与 adapter 同步标记 |
+| `message-removed` | `message.removed` | `message.removed` | 从缓存历史和当前历史 signal 中移除被删除的消息 |
 
 - V2 没有消息级的流事件；`session.text.ended` / `session.reasoning.ended` 用权威全文覆盖 adapter parts 缓存里累积的 delta。
 - 宿主事件面是 `src/v2/adapter.ts` 里的一张表，表里每个名字都必须在 `tests/fixtures/v2-events.ts` 有一条用例。用例按顺序投递宿主 payload，并逐字段钉住它必须产生的内部事件——所以 adapter 换了「读哪个 payload 字段」（比如 `created` → `data.timestamp`）该用例就会红。这些 payload 是**假设而非抓包**：宿主自己写的 timeline 能确认 adapter 依赖的四个字段（`created`、delta 的消息身份、tool 的 `id`/`name`、`step.ended` 的 `assistantMessageID`），事件名则通过对已安装的 OpenCode 2.0.32 CLI 二进制做字符串扫描确认（下表每个名字都存在，而 SDK 总线 schema 的 `session.next.*` 命名在那里面 0 命中）。`step.started` 的元数据字段与失败/删除类事件仍未经观测确认。真实抓包应当覆盖它们，它们本身不构成关于宿主的证据。
@@ -219,15 +221,16 @@ flowchart TD
 |------|----------|
 | 主 session 指标历史 | 直接请求 `session.messages(sid, limit=10000)`；回退到 TUI 镜像——镜像满 100 条时标记 `unavailable`，直接历史达 10,000 上限时标记 `capped` |
 | 主 session 实时消息 | `createMemo` 读取 `refreshTick` + TUI 镜像，用于流式速度和 TTFT |
-| 主 session snapshot 兜底 | `session.get?.(sid)` 聚合值，再回退到 TUI 镜像 |
+| 主 session snapshot 校准 | `session.get?.(sid)` 聚合值与消息汇总在 `stats.ts` 中对账；任一可累加字段超过 base 即可证明其过期并整体切换快照，即使历史为 capped/unavailable |
+| Sticky 历史 | 每 session 有界 message map，区分本地待确认和服务端已确认行；完整直接快照决定已确认行的成员集合，待确认行可跨降级回放保留；session/消息删除会失效并留下 tombstone，防止在途旧响应复活已删除行 |
 | 子 agent 列表内容 | `refreshTick` + `childIds` → 每个 child 的 `session.get?.(cid)`；fallback `messages(cid)` |
 | 子 agent id 集合 | `session.list` 完成回调 / `message` 发现新 child |
 
-主 session 显式订阅 `message` / `tick`（在 `sidebar-host`）：每次事件 `refreshTick++`，触发相关 memo 重算。主指标总量优先 DB 级 `session.get` 聚合（完整、不受上限影响）；lineage 分桶使用直接历史。流式速度和 TTFT 使用 TUI 镜像；子 session 总量优先使用 `session.get()`。
+主 session 显式订阅 `message` / `tick`（在 `sidebar-host`）：每次事件 `refreshTick++`，触发相关 memo 重算。主指标总量通过 `reconcileMainSessionSnapshot` 得到统一的 session 级快照：DB 级 `session.get` 聚合在覆盖消息汇总时优先；只要任一可累加消息字段超过它，就证明 base 已过期，即使历史是 capped/unavailable 也改用消息汇总；未超过 base 的不完整子集不会覆盖它。当前 lineage 优先取最近一条带非 input 的 output/cache usage 的调用，再回退到任意 usage，最后回退到 interactive 行，因此无 token 或只有 input 的回放桩无法遮蔽真实模型；且只提供 model/provider 标识。lineage 分桶使用直接历史。流式速度和 TTFT 使用 TUI 镜像；子 session 总量优先使用 `session.get()`。
 
 ### session.get() 可用性
 
-`session.get()` 提供数据库级聚合（不受 100 条消息限制），但在 [opencode#26644](https://github.com/anomalyco/opencode/pull/26644)（2026-05-12）才加入。在此之前 fork 的分支（含 MiMo-Code）缺少该方法。主指标路径优先使用 DB 级 `session.get` 聚合；缺失或为空时再直接请求最多 10,000 条 session 消息。请求失败且镜像已满 100 条时标记 `unavailable`，返回历史达 10,000 上限时标记 `capped`。镜像每次最多包含最近 100 条消息。
+`session.get()` 提供数据库级聚合（不受 100 条消息限制），但在 [opencode#26644](https://github.com/anomalyco/opencode/pull/26644)（2026-05-12）才加入。在此之前 fork 的分支（含 MiMo-Code）缺少该方法。主指标路径优先使用 DB 级 `session.get` 聚合；只要消息汇总在任一可累加字段上超过该聚合，就证明 base 已过期并整体回退到消息汇总（ACP 聚合不完整是典型场景）；未超过 base 的不完整消息子集不会覆盖它。`session.get` 缺失或为空时再直接请求最多 10,000 条 session 消息。请求失败且镜像已满 100 条时标记 `unavailable`，返回历史达 10,000 上限时标记 `capped`。assistant 历史保存在每 session 有界的缓存中，显式区分本地待确认和服务端已确认行：待确认行跨降级回放保留，匹配的直接快照会确认它，后续完整直接快照可移除已确认但消失的行，`session.deleted` / `message.removed` 则立即失效（removal tombstone 防止在途旧响应复活已删除行）。镜像每次最多包含最近 100 条消息。
 
 ### 累加规则
 
@@ -264,14 +267,14 @@ flowchart TD
 
 ## 命中率（当前实现）
 
-**当前 lineage 累计（Total Hit）**
+**Session 级累计（Total Hit）**
 
 ```
-对当前 provider/model lineage 中符合条件的 assistant 消息累加 input、cache.read
+先得到一份 session 级快照：完整的 session.get 聚合，或当聚合在任一可累加字段过期时使用完整的消息汇总
 → cacheRead / (cacheRead + input)
 ```
 
-可折叠的 **Models** 段按最近 lineage 展示独立命中率与调用次数。混合 session 的旧聚合仍可作为费用回退使用，但不会标记为当前模型的 Total Hit。
+当前 lineage 只提供 model/provider 标识（以及缓存 TTL），优先取最近一条带非 input usage 的调用，因此无 token 或只有 input 的回放行无法遮蔽它。可折叠的 **Models** 段仍按最近 lineage 展示独立命中率与调用次数。assistant 历史会跨降级回放保留“本地待确认”行，并由直接快照确认；后续完整直接快照或 removal 事件可以移除它们。
 
 **顶栏 Hit（单轮 + 趋势）**
 

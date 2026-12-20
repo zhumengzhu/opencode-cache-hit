@@ -132,6 +132,10 @@ export type TuiEvent =
    */
   | { type: "delta"; messageID: string; field: "text" | "reasoning"; chars?: number }
   | { type: "tick" }
+  /** Session removed by the host; consumers drop per-session cached state. */
+  | { type: "session-deleted"; sessionID: string }
+  /** Message removed or reverted by the host; consumers drop its cached row. */
+  | { type: "message-removed"; sessionID: string; messageID: string }
 
 /** Session aggregate from `api.state.session.get()` — DB-level totals, not capped by message limit. */
 export type SessionObject = {

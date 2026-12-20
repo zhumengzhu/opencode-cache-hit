@@ -174,7 +174,7 @@ V2 的插件运行在 **OpenCode 内置的 OpenTUI 运行时**上，因此本包
 
 ### 模型 lineage 与指标历史
 
-主 Hit、Total Hit 和费用在可用时使用 DB 级 session 聚合（`session.get`，不受消息源上限影响、数据完整），以当前 lineage 作为模型标识；缓存 TTL 跟随当前 lineage。读取节省、写入溢价和缓存净值按每条消息的 provider/model 单价汇总。可折叠的 **Models** 段分别展示各 lineage 分桶。
+主 Hit、Total Hit 和费用共用同一份 session 级快照：优先使用 DB 级 session 聚合（`session.get`）；只要消息汇总在任一可累加字段上超过它，就说明该聚合已过期，整体改用消息汇总；未超过它的不完整消息子集不会覆盖有效聚合。当前 lineage 只提供模型标识和缓存 TTL，优先取最近一条带 output/cache 等非 input usage 的调用（不足时回退到任意 usage，再回退到 interactive 行），因此无 token 或只有 input 的回放桩不会遮蔽真实模型。assistant 历史显式区分“本地待确认”和“服务端已确认”行：实时 usage 能在回放和会话切换中保留，完整服务端快照会清除已确认但已消失的行，`message.removed` 则立即移除被删除的消息。读取节省、写入溢价和缓存净值按每条消息的 provider/model 单价汇总。可折叠的 **Models** 段分别展示各 lineage 分桶。
 
 插件会从交互指标中排除 `summary: true` 或 `agent: "compaction"` 的 assistant 消息。启用 `timeline.logSummaryMessages` 时，JSONL 仍保留这些行，并标记 `skippedForMetrics: true`。
 
@@ -294,7 +294,7 @@ jq -r 'select(.rootSessionId=="YOUR_ROOT") | [.created,.scope,.hitPercent,.cost]
 | 字段 | 默认值 | 含义 |
 |------|--------|------|
 | `enabled` | `true` | 总开关。设为 `false` 恢复完全静态计价 |
-| `timezone` | `Asia/Shanghai` | 时段匹配所用 IANA 时区（DeepSeek 按北京时间计价） |
+| `timezone` | `Asia/Shanghai` | 时段匹配所用 IANA 时区（DeepSeek 按北京时间计价）；非法时区回退到默认值 |
 | `schedule` | DeepSeek 高峰/空闲 | `{level, windows:[{start,end,days?}]}` 列表；`HH:MM` 格式，支持跨天窗口。`days` 为可选 ISO 星期列表（1=周一 … 7=周日）；省略或 `[]` = 每天。**`windows` 为空的 level 是「回退档」**：任何窗口级未命中时兜底生效（如默认 schedule 的周末） |
 | `contextThreshold` | `200000` | 上下文档位的 token 阈值；模型级 `contextThreshold` 优先于 `state.provider` 的运行时档位阈值 |
 | `providers` | `{}` | 按 `providerID` → `modelID` 的规则（支持精确匹配或 `*` / `?` glob 通配；精确匹配优先于更具体的 glob 与 `*`） |

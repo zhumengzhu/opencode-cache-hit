@@ -174,7 +174,7 @@ Supported display currencies in config: `USD`, `CNY`, `EUR`, `GBP`, `JPY` (see `
 
 ### Model lineages and metric history
 
-The main Hit, Total Hit, and cost values use the DB-level session aggregate when available (`session.get`, complete regardless of message-source caps), keeping the active lineage as the model identifier; the cache TTL follows the active lineage. Read savings, write premium, and net cache value sum eligible messages with each message's provider/model rates. The foldable **Models** section shows per-lineage buckets separately.
+The main Hit, Total Hit, and cost values share one session-wide snapshot: the DB-level session aggregate (`session.get`) when it dominates message totals; if message totals exceed it in any additive field, the base is stale and the whole message snapshot wins. An incomplete message subset that does not exceed the base never displaces it. The active lineage supplies the model identifier and cache TTL only, preferring the latest call with non-input output/cache usage (falling back to any usage, then the interactive rows) so tokenless or input-only replay stubs cannot shadow a real model. Assistant history uses explicit pending-local vs server-confirmed rows: live usage survives replay and session switches, confirmed rows are pruned by complete server snapshots, and `message.removed` drops a deleted row immediately. Read savings, write premium, and net cache value sum eligible messages with each message's provider/model rates. The foldable **Models** section shows per-lineage buckets separately.
 
 The plugin excludes assistant messages with `summary: true` or `agent: "compaction"` from interactive metrics. Timeline JSONL keeps these rows when `timeline.logSummaryMessages` is enabled and marks them with `skippedForMetrics: true`.
 
@@ -294,7 +294,7 @@ Without config, the plugin already:
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `enabled` | `true` | Master switch. Disable to restore fully static pricing |
-| `timezone` | `Asia/Shanghai` | IANA zone used for schedule matching (DeepSeek prices are Beijing-time based) |
+| `timezone` | `Asia/Shanghai` | IANA zone used for schedule matching (DeepSeek prices are Beijing-time based); invalid zones fall back to the default |
 | `schedule` | DeepSeek peak/off-peak | `{level, windows:[{start,end,days?}]}` list; `HH:MM`, cross-midnight windows allowed. `days` is an optional ISO weekday list (1=Monday … 7=Sunday); omitted or `[]` = every day. A level with **empty `windows`** is the **catch-all fallback**: it applies whenever no windowed level matches (e.g. weekends with the default DeepSeek schedule) |
 | `contextThreshold` | `200000` | Token threshold for the context tier; per-model `contextThreshold` wins over the runtime tier size from `state.provider` |
 | `providers` | `{}` | Per `providerID` → `modelID` rules (exact keys or `*` / `?` globs; exact wins over more-specific globs, then `*`) |

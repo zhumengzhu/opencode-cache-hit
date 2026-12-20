@@ -727,7 +727,7 @@ describe("V2 adapter", () => {
     ])
     const api = createV2Api(fake.ctx)
     const seen: TuiEvent[] = []
-    for (const type of ["part", "message", "delta", "tick"] as const) {
+    for (const type of ["part", "message", "delta", "tick", "session-deleted", "message-removed"] as const) {
       api.event.on(type, (event) => seen.push(event))
     }
 
@@ -947,7 +947,14 @@ describe("V2 event contract", () => {
       const fake = fakeContext()
       const api = createV2Api(fake.ctx)
       const seen: TuiEvent[] = []
-      for (const type of ["part", "message", "delta", "tick"] as const) {
+      for (const type of [
+        "part",
+        "message",
+        "delta",
+        "tick",
+        "session-deleted",
+        "message-removed",
+      ] as const) {
         api.event.on(type, (event) => seen.push(event))
       }
       for (const event of testCase.events) fake.emit(event)
