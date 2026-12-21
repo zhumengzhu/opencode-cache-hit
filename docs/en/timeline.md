@@ -55,6 +55,7 @@ export type LlmCallRecord = {
   reasoning: number
   cacheRead: number
   cacheWrite: number
+  contextTokens?: number   // single-step context window occupancy for ACP multi-step turns (used for >200k tier pricing)
   cost: number
   hitPercent: number | null
   skippedForHit: boolean   // compaction / summary

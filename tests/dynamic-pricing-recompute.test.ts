@@ -132,6 +132,31 @@ describe("recomputeRecordCost", () => {
     const expected = (300_000 * 2.0 + 1_000 * 5.0) / 1_000_000
     expect(r).toBeCloseTo(expected, 10)
   })
+  test("prefers single-step contextTokens over cumulative input+cacheRead for >200k tier selection", () => {
+    const rules = {
+      ...RULES,
+      providers: {
+        openai: { models: { "gpt-5.6": { contextThreshold: 200_000 } } },
+      },
+    }
+    const r = recomputeRecordCost(
+      {
+        modelId: "gpt-5.6",
+        providerId: "openai",
+        created: "2026-08-10T10:00:00+08:00",
+        input: 75_000,
+        output: 1_000,
+        cacheRead: 300_000,
+        cacheWrite: 0,
+        contextTokens: 89_672,
+      },
+      PROVIDERS,
+      rules,
+    )
+    // Base tier (input 1.0, output 3.0, cache.read 0.1) instead of >200k tier (2.0, 5.0, 0.2).
+    const expected = (75_000 * 1.0 + 1_000 * 3.0 + 300_000 * 0.1) / 1_000_000
+    expect(r).toBeCloseTo(expected, 10)
+  })
   test("matches provider by modelId when providerId absent", () => {
     const r = recomputeRecordCost(
       {

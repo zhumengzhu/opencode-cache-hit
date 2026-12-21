@@ -28,8 +28,64 @@ export function toMessageTime(time: V2Message["time"]): AssistantMessage["time"]
   return { created: time.created, completed: time.completed }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function isFiniteNonNegative(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+}
+
+function cloneTokens(tokens: V2Message["tokens"]): AssistantMessage["tokens"] {
+  if (!tokens) return undefined
+  return {
+    input: tokens.input,
+    output: tokens.output,
+    reasoning: tokens.reasoning,
+    cache: { read: tokens.cache.read, write: tokens.cache.write },
+  }
+}
+
+/**
+ * Extract per-turn billing tokens from OpenCode v2's `native.acp.turnTokens`
+ * extension when present and valid. Returns a fresh copy so downstream callers
+ * cannot mutate the host store row or event payload.
+ */
+export function extractAcpTurnTokens(native: unknown): AssistantMessage["tokens"] {
+  if (!isPlainObject(native)) return undefined
+  const acp = native.acp
+  if (!isPlainObject(acp)) return undefined
+  const turn = acp.turnTokens
+  if (!isPlainObject(turn)) return undefined
+  const cache = turn.cache
+  if (!isPlainObject(cache)) return undefined
+  if (
+    !isFiniteNonNegative(turn.input) ||
+    !isFiniteNonNegative(turn.output) ||
+    !isFiniteNonNegative(turn.reasoning) ||
+    !isFiniteNonNegative(cache.read) ||
+    !isFiniteNonNegative(cache.write)
+  ) {
+    return undefined
+  }
+  return {
+    input: turn.input,
+    output: turn.output,
+    reasoning: turn.reasoning,
+    cache: { read: cache.read, write: cache.write },
+  }
+}
+
+function extractContextOccupancy(tokens: V2Message["tokens"]): number | undefined {
+  if (!tokens) return undefined
+  const sum = (tokens.input ?? 0) + (tokens.cache?.read ?? 0)
+  return Number.isFinite(sum) && sum > 0 ? sum : undefined
+}
+
 /** V2 keeps role in `type` and embeds model ids; the contract reads flat fields. */
 export function toAssistantMessage(row: V2Message, sessionID?: string): AssistantMessage {
+  const acpTurnTokens = extractAcpTurnTokens(row.native)
+  const contextTokens = acpTurnTokens ? extractContextOccupancy(row.tokens) : undefined
   return {
     id: row.id,
     messageID: row.id,
@@ -43,14 +99,8 @@ export function toAssistantMessage(row: V2Message, sessionID?: string): Assistan
     summary: row.type === "compaction" ? true : undefined,
     finish: row.finish,
     time: toMessageTime(row.time),
-    tokens: row.tokens
-      ? {
-          input: row.tokens.input,
-          output: row.tokens.output,
-          reasoning: row.tokens.reasoning,
-          cache: { read: row.tokens.cache.read, write: row.tokens.cache.write },
-        }
-      : undefined,
+    tokens: acpTurnTokens ?? cloneTokens(row.tokens),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
     sessionID,
   }
 }
@@ -75,6 +125,12 @@ export function stepMessage(input: {
   defaultFinish?: string
 }): AssistantMessage {
   const info = input.row ? toAssistantMessage(input.row, input.sessionID) : undefined
+  const rowHasValidNative = extractAcpTurnTokens(input.row?.native) !== undefined
+  const eventTurnTokens = rowHasValidNative ? undefined : extractAcpTurnTokens(input.event.data?.native)
+  const hasAcpTurnTokens = rowHasValidNative || eventTurnTokens !== undefined
+  const contextTokens = hasAcpTurnTokens
+    ? (extractContextOccupancy(input.row?.tokens) ?? extractContextOccupancy(input.event.data?.tokens))
+    : undefined
   const messageID = input.event.data?.assistantMessageID ?? ""
   return {
     ...info,
@@ -87,7 +143,14 @@ export function stepMessage(input: {
     providerID: info?.providerID ?? input.meta?.model?.providerID,
     cost: info?.cost ?? input.event.data?.cost,
     finish: info?.finish ?? input.event.data?.finish ?? input.defaultFinish,
-    tokens: info?.tokens ?? input.event.data?.tokens,
+    // Prefer `native.acp.turnTokens` from either source before falling back to
+    // `tokens`, so a store row carrying context-only tokens without `native`
+    // cannot shadow the event's billing override.
+    tokens:
+      (rowHasValidNative ? info?.tokens : eventTurnTokens) ??
+      info?.tokens ??
+      input.event.data?.tokens,
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
     // The step end is the durable completion; keep it when the store lags.
     time: {
       created: info?.time?.created ?? input.meta?.started ?? input.event.created ?? Date.now(),

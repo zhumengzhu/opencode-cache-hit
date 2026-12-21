@@ -73,6 +73,8 @@ export type AssistantMessage = {
     reasoning?: number
     cache?: { read?: number; write?: number }
   }
+  /** Single-step context window occupancy when `tokens` carries multi-step ACP turn billing (`native.acp.turnTokens`). */
+  contextTokens?: number
 }
 
 export type ModelCost = {

@@ -38,6 +38,8 @@ export type V2Message = {
   model?: V2ModelRef
   cost?: number
   tokens?: V2TokenUsage
+  /** Provider-specific metadata (`Session.Message.Native`), e.g. `acp.turnTokens`. */
+  native?: Record<string, unknown>
   finish?: string
   time?: { created?: number; streamed?: number; completed?: number }
   content?: ReadonlyArray<V2ContentPart>
@@ -93,6 +95,8 @@ export type V2Event = {
     finish?: string
     cost?: number
     tokens?: V2TokenUsage
+    /** Provider-specific metadata (`Session.Message.Native`) on `session.step.ended`. */
+    native?: Record<string, unknown>
     /** `step.failed` / `tool.failed` carry it; nothing reads it. */
     error?: unknown
   }

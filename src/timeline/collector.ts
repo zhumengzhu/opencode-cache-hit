@@ -116,7 +116,7 @@ export function createTimelineCollector(opts: {
           rec.modelId,
           {
             now: msg.time?.created,
-            contextTokens: rec.input + rec.cacheRead,
+            contextTokens: rec.contextTokens ?? (rec.input + rec.cacheRead),
             rules: opts.getDynamicPricing(),
           },
         )

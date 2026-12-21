@@ -77,6 +77,7 @@ export function assistantMessageToRecord(
     reasoning: t.reasoning ?? 0,
     cacheRead: t.cache?.read ?? 0,
     cacheWrite: t.cache?.write ?? 0,
+    ...(msg.contextTokens !== undefined ? { contextTokens: msg.contextTokens } : {}),
     cost: msg.cost ?? 0,
     hitPercent: perMessageHitPercent(msg),
     skippedForHit: skippedForMetrics,

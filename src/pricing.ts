@@ -96,7 +96,7 @@ export function computeSessionPricing(
     }
     const resolved = resolveModelCost(providers, message.providerID ?? "", message.modelID ?? "", {
       now: message.time?.created,
-      contextTokens: input + cacheRead,
+      contextTokens: message.contextTokens ?? (input + cacheRead),
       rules,
     })
     if (!resolved) {

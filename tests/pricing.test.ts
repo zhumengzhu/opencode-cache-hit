@@ -216,6 +216,52 @@ describe("computeSessionPricing", () => {
     expect(result.counted).toBe(2)
     expect(result.cost).toBeCloseTo(9.0, 10)
   })
+
+  test("uses single-step contextTokens instead of multi-step cumulative input+cacheRead for >200k tiering", () => {
+    const providers = [
+      {
+        id: "acp",
+        models: {
+          "gemini-4-neon": {
+            cost: {
+              input: 1.0,
+              output: 5.0,
+              cache: { read: 0.1, write: 0 },
+              context_over_200k: {
+                input: 2.0,
+                output: 10.0,
+                cache: { read: 0.2, write: 0 },
+              },
+              contextThreshold: 200_000,
+            },
+          },
+        },
+      },
+    ]
+    const result = computeSessionPricing(
+      [
+        {
+          role: "assistant",
+          providerID: "acp",
+          modelID: "gemini-4-neon",
+          // Multi-step ACP turn: cumulative input+cacheRead = 1,475,000 (>200k),
+          // but actual context window occupancy is 89,672 (<200k).
+          contextTokens: 89_672,
+          tokens: {
+            input: 75_000,
+            output: 4_000,
+            reasoning: 1_000,
+            cache: { read: 1_400_000, write: 0 },
+          },
+        },
+      ],
+      providers,
+      { enabled: true, timezone: "UTC", schedule: [], contextThreshold: 200_000, providers: {} },
+    )
+    // Base tier: (75k * 1.0 + 5k * 5.0 + 1.4M * 0.1) / 1M = 0.075 + 0.025 + 0.14 = 0.24
+    // Over-200k tier would be 0.48.
+    expect(result.cost).toBeCloseTo(0.24, 6)
+  })
 })
 
 describe("resolveShownSessionCost", () => {

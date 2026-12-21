@@ -46,6 +46,7 @@ export function recomputeRecordCost(
     reasoning?: number
     cacheRead?: number
     cacheWrite?: number
+    contextTokens?: number
   },
   providers: ReadonlyArray<ProviderInfo>,
   rules: DynamicPricingConfig | undefined,
@@ -60,11 +61,12 @@ export function recomputeRecordCost(
   const cacheRead = record.cacheRead ?? 0
   const cacheWrite = record.cacheWrite ?? 0
   if (input + output + reasoning + cacheRead + cacheWrite === 0) return null
+  const contextTokens = record.contextTokens ?? (input + cacheRead)
 
   const byId = record.providerId
     ? resolveModelCost(providers, record.providerId, modelId, {
         now: created,
-        contextTokens: input + cacheRead,
+        contextTokens,
         rules,
       })
     : null
@@ -75,7 +77,7 @@ export function recomputeRecordCost(
         if (!p.models[modelId]) continue
         const r = resolveModelCost(providers, p.id, modelId, {
           now: created,
-          contextTokens: input + cacheRead,
+          contextTokens,
           rules,
         })
         if (r) return r
