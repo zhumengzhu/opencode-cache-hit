@@ -291,8 +291,6 @@ export function sortKey(r: LlmCallRecord): number {
   return new Date(ts).getTime() || 0
 }
 
-export { mergeRecordInto }
-
 export function parseRecordLines(
   text: string,
   records: LlmCallRecord[],

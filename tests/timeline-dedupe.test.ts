@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   completeRecordFingerprint,
-  createBoundedFifoMap,
+  createCompletedRecordDeduper,
   mergeRecordInto,
   type DedupeCandidate,
 } from "../src/timeline/dedupe.ts"
@@ -95,6 +95,32 @@ describe("mergeRecordInto", () => {
     expect(records[0].value).toBe(5)
   })
 
+  test("complete record beats incomplete record even when complete has an earlier recordedAt", () => {
+    const records: Row[] = []
+    const indexByKey = new Map<string, number>()
+
+    expect(
+      mergeRecordInto(records, indexByKey, {
+        messageKey: "s:m1",
+        recordedAt: "2026-12-22T10:00:05.000-08:00",
+        isComplete: false,
+        value: 1,
+      }),
+    ).toBe("inserted")
+
+    expect(
+      mergeRecordInto(records, indexByKey, {
+        messageKey: "s:m1",
+        recordedAt: "2026-12-22T10:00:01.000-08:00",
+        isComplete: true,
+        value: 2,
+      }),
+    ).toBe("updated")
+
+    expect(records).toHaveLength(1)
+    expect(records[0].value).toBe(2)
+  })
+
   test("inserts records without messageKey without indexing", () => {
     const records: Row[] = []
     const indexByKey = new Map<string, number>()
@@ -118,30 +144,42 @@ describe("completeRecordFingerprint", () => {
   })
 })
 
-describe("createBoundedFifoMap", () => {
-  test("evicts oldest key FIFO on capacity overflow, updates existing keys in place, and clears", () => {
-    const cache = createBoundedFifoMap<string, string>(2)
-    cache.set("a", "1")
-    cache.set("b", "2")
-    expect(cache.size).toBe(2)
+describe("createCompletedRecordDeduper", () => {
+  test("evicts oldest key FIFO, updates existing keys in place, rolls back safely, and clears", () => {
+    const deduper = createCompletedRecordDeduper(2)
+    const a1 = makeRecord({ messageKey: "s:a", cost: 0.01 })
+    const a2 = makeRecord({ messageKey: "s:a", cost: 0.02 })
+    const b1 = makeRecord({ messageKey: "s:b", cost: 0.01 })
+    const c1 = makeRecord({ messageKey: "s:c", cost: 0.01 })
 
-    // Updating existing key does not evict anything
-    cache.set("a", "1b")
-    expect(cache.size).toBe(2)
-    expect(cache.get("a")).toBe("1b")
-    expect(cache.get("b")).toBe("2")
+    const rA1 = deduper.accept(a1)
+    expect(rA1).not.toBeNull()
+    expect(deduper.accept(a1)).toBeNull()
+    expect(deduper.accept(b1)).not.toBeNull()
+    expect(deduper.size).toBe(2)
 
-    // Inserting a third key evicts oldest ("a")
-    cache.set("c", "3")
-    expect(cache.size).toBe(2)
-    expect(cache.get("a")).toBeUndefined()
-    expect(cache.get("b")).toBe("2")
-    expect(cache.get("c")).toBe("3")
+    // Updating an existing key keeps capacity without evicting "s:b"
+    const rA2 = deduper.accept(a2)
+    expect(rA2).not.toBeNull()
+    expect(deduper.size).toBe(2)
+    expect(deduper.accept(b1)).toBeNull()
 
-    // clear() empties all entries
-    cache.clear()
-    expect(cache.size).toBe(0)
-    expect(cache.get("b")).toBeUndefined()
-    expect(cache.get("c")).toBeUndefined()
+    // Stale rollback is a no-op once superseded by a2
+    rA1!.rollback()
+    expect(deduper.accept(a2)).toBeNull()
+
+    // Rolling back the latest update restores previous fingerprint (a1)
+    rA2!.rollback()
+    expect(deduper.accept(a1)).toBeNull()
+    expect(deduper.accept(a2)).not.toBeNull()
+
+    // Inserting a third key evicts oldest ("s:a")
+    expect(deduper.accept(c1)).not.toBeNull()
+    expect(deduper.size).toBe(2)
+    expect(deduper.accept(a2)).not.toBeNull()
+
+    deduper.clear()
+    expect(deduper.size).toBe(0)
+    expect(deduper.accept(b1)).not.toBeNull()
   })
 })

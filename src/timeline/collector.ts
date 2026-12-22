@@ -6,7 +6,7 @@ import type { AssistantMessage, ProviderInfo } from "../types.ts"
 import { billingCost } from "../dynamic-pricing/context.ts"
 import { resolveModelCost } from "../dynamic-pricing/lookup.ts"
 import { assistantMessageToRecord } from "./records.ts"
-import { completeRecordFingerprint, createBoundedFifoMap } from "./dedupe.ts"
+import { createCompletedRecordDeduper, type CompletedDedupeReceipt } from "./dedupe.ts"
 import { isInteractiveAssistantMessage } from "../stats.ts"
 import {
   appendTimelineRecord,
@@ -51,7 +51,7 @@ export function createTimelineCollector(opts: {
 
   let activeDateKey = localDateKey()
   let memory: LlmCallRecord[] = []
-  const completedFingerprints = createBoundedFifoMap<string, string>(MAX_COMPLETED_KEYS)
+  const completedDeduper = createCompletedRecordDeduper(MAX_COMPLETED_KEYS)
   let disposed = false
   let purgeDone = false
 
@@ -140,15 +140,17 @@ export function createTimelineCollector(opts: {
       }
     }
 
+    let dedupeReceipt: CompletedDedupeReceipt | null = null
     if (rec.isComplete && rec.messageKey) {
-      const fp = completeRecordFingerprint(rec)
-      if (completedFingerprints.get(rec.messageKey) === fp) return
-      completedFingerprints.set(rec.messageKey, fp)
+      dedupeReceipt = completedDeduper.accept(rec)
+      if (!dedupeReceipt) return
     }
 
     const logsDir = resolveTimelineDir(config)
     const logPath = timelineDailyLogPath(logsDir, ensureDateKey())
-    void defaultAppend(logPath, rec, config).catch(() => {})
+    void defaultAppend(logPath, rec, config).catch(() => {
+      dedupeReceipt?.rollback()
+    })
 
     memory.push(rec)
     const max = config.maxMemoryRows
@@ -163,7 +165,7 @@ export function createTimelineCollector(opts: {
     dispose: () => {
       disposed = true
       memory = []
-      completedFingerprints.clear()
+      completedDeduper.clear()
     },
     memoryRecords: () => {
       const max = opts.getConfig().maxMemoryRows

@@ -586,6 +586,31 @@ describe("createTimelineCollector (event-driven)", () => {
     expect(appended[1].hitPercent).toBe(90)
   })
 
+  test("rolls back dedupe fingerprint when append fails so redelivery can succeed", async () => {
+    const appended: LlmCallRecord[] = []
+    let failNext = true
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true },
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      append: async (_p, rec) => {
+        if (failNext) {
+          failNext = false
+          throw new Error("disk full")
+        }
+        appended.push(rec)
+      },
+    })
+    const completedMsg = msg({ id: "retry_1", cost: 0.1 })
+    c.handleMessage("root1", completedMsg)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(appended).toHaveLength(0)
+
+    c.handleMessage("root1", completedMsg)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(appended).toHaveLength(1)
+  })
+
   test("evicts oldest completed messageKeys FIFO after 4,096 entries and ignores calls after dispose", async () => {
     const appended: LlmCallRecord[] = []
     const c = collector({

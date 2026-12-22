@@ -10,8 +10,8 @@ export type MergeRecordStatus = "inserted" | "updated" | "ignored"
 
 /**
  * Merge one parsed record into `records`/`indexByKey`, collapsing duplicate `messageKey`
- * entries to the newest `recordedAt` while never letting an incomplete record replace a
- * complete one.
+ * entries to the newest `recordedAt` while always preferring a complete record over an
+ * incomplete one regardless of arrival order.
  */
 export function mergeRecordInto<T extends DedupeCandidate>(
   records: T[],
@@ -22,14 +22,19 @@ export function mergeRecordInto<T extends DedupeCandidate>(
   if (key) {
     const prevIdx = indexByKey.get(key)
     if (prevIdx !== undefined) {
-      // Same message logged repeatedly (mid-stream flushes or concurrent writers): keep the
-      // newest by recordedAt — parsed, since the strings carry local offsets and paths sort
-      // oldest rotation backups last — but never let an incomplete one replace a complete one.
+      // Same message logged repeatedly (mid-stream flushes or concurrent writers):
+      // complete records always beat incomplete ones; when completeness matches, keep
+      // the newest by parsed recordedAt (strings carry local offsets and rotation
+      // backups sort oldest last).
       const prev = records[prevIdx]
-      if (prev.isComplete && !parsed.isComplete) return "ignored"
-      const at = Date.parse(typeof parsed.recordedAt === "string" ? parsed.recordedAt : "") || 0
-      const prevAt = Date.parse(typeof prev.recordedAt === "string" ? prev.recordedAt : "") || 0
-      if (at < prevAt) return "ignored"
+      const prevComplete = Boolean(prev.isComplete)
+      const nextComplete = Boolean(parsed.isComplete)
+      if (prevComplete && !nextComplete) return "ignored"
+      if (prevComplete === nextComplete) {
+        const at = Date.parse(typeof parsed.recordedAt === "string" ? parsed.recordedAt : "") || 0
+        const prevAt = Date.parse(typeof prev.recordedAt === "string" ? prev.recordedAt : "") || 0
+        if (at < prevAt) return "ignored"
+      }
       records[prevIdx] = parsed
       return "updated"
     }
@@ -45,29 +50,47 @@ export function completeRecordFingerprint(rec: LlmCallRecord): string {
   return JSON.stringify(content)
 }
 
-export type BoundedFifoMap<K, V> = {
-  get: (key: K) => V | undefined
-  set: (key: K, value: V) => void
+export type CompletedDedupeReceipt = {
+  /** Revert this accepted fingerprint if its async append fails (no-op if superseded). */
+  rollback: () => void
+}
+
+export type CompletedRecordDeduper = {
+  /**
+   * Track a completed record's content fingerprint in a fixed-capacity FIFO map.
+   * Returns `null` when an identical snapshot for `rec.messageKey` is already recorded;
+   * otherwise records it and returns a rollback receipt for write failures.
+   */
+  accept: (rec: LlmCallRecord) => CompletedDedupeReceipt | null
   clear: () => void
   readonly size: number
 }
 
-/** Fixed-capacity FIFO map; updating an existing key preserves capacity without evicting. */
-export function createBoundedFifoMap<K, V>(maxEntries: number): BoundedFifoMap<K, V> {
-  const map = new Map<K, V>()
+export function createCompletedRecordDeduper(maxEntries: number): CompletedRecordDeduper {
+  const fingerprints = new Map<string, string>()
   return {
-    get: (key) => map.get(key),
-    set: (key, value) => {
-      if (maxEntries <= 0) return
-      if (!map.has(key) && map.size >= maxEntries) {
-        const oldest = map.keys().next().value
-        if (oldest !== undefined) map.delete(oldest)
+    accept: (rec) => {
+      const key = rec.messageKey
+      if (!key || maxEntries <= 0) return { rollback: () => {} }
+      const fp = completeRecordFingerprint(rec)
+      const prevFp = fingerprints.get(key)
+      if (prevFp === fp) return null
+      if (prevFp === undefined && fingerprints.size >= maxEntries) {
+        const oldest = fingerprints.keys().next().value
+        if (oldest !== undefined) fingerprints.delete(oldest)
       }
-      map.set(key, value)
+      fingerprints.set(key, fp)
+      return {
+        rollback: () => {
+          if (fingerprints.get(key) !== fp) return
+          if (prevFp === undefined) fingerprints.delete(key)
+          else fingerprints.set(key, prevFp)
+        },
+      }
     },
-    clear: () => map.clear(),
+    clear: () => fingerprints.clear(),
     get size() {
-      return map.size
+      return fingerprints.size
     },
   }
 }

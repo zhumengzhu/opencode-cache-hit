@@ -7,16 +7,13 @@
  *   bun scripts/plot-hit-rate.ts logs/timeline-2026-05-31.jsonl --by-root -o hit.svg
  */
 
-import { mergeRecordInto } from "../src/timeline/dedupe.ts"
+import { mergeRecordInto, type DedupeCandidate } from "../src/timeline/dedupe.ts"
 
-export type Row = {
+export type Row = DedupeCandidate & {
   rootSessionId?: string
   scope?: string
-  messageKey?: string
-  recordedAt?: string
   created?: string
   completedAt?: string
-  isComplete?: boolean
   hitPercent?: number | null
   skippedForHit?: boolean
 }
