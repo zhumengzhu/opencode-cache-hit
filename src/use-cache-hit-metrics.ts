@@ -17,8 +17,8 @@ import {
   cacheHitRatio,
   computePerCallHitTrend,
   isInteractiveAssistantMessage,
+  latestContextTokens,
   mainSessionHasStats,
-  messageHasUsage,
   reconcileMainSessionSnapshot,
   shortModelName,
 } from "./stats.ts"
@@ -112,22 +112,14 @@ export function useCacheHitMetrics(props: {
   })
   scheduleBoundary()
 
-  const latestContextTokens = createMemo<number>(() => {
-    const msgs = metricInput()
-    for (let i = msgs.length - 1; i >= 0; i -= 1) {
-      const msg = msgs[i]
-      if (!msg || !messageHasUsage(msg)) continue
-      if (msg.contextTokens !== undefined) return msg.contextTokens
-      const sum = (msg.tokens?.input ?? 0) + (msg.tokens?.cache?.read ?? 0)
-      if (sum > 0) return sum
-    }
-    return main().input + main().cacheRead
-  })
+  const currentContextTokens = createMemo<number>(() =>
+    latestContextTokens(metricInput(), main().input + main().cacheRead),
+  )
 
   const pricing = createMemo<PricingInfo>(() =>
     computePricing(props.providers(), main().providerID, main().model, main().cacheRead, {
       now: now(),
-      contextTokens: latestContextTokens(),
+      contextTokens: currentContextTokens(),
       rules: dynamicRules(),
     }),
   )

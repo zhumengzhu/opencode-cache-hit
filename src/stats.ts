@@ -272,6 +272,22 @@ export function computePerCallHitTrend(messages: readonly AssistantMessage[]): P
   }
 }
 
+/**
+ * Single-step context window occupancy of the latest interactive assistant turn
+ * with usage, preferring explicit `contextTokens` (ACP multi-step turns) over
+ * `input + cache.read`, falling back to `fallback` when no turn has positive context.
+ */
+export function latestContextTokens(messages: readonly AssistantMessage[], fallback: number): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]
+    if (!msg || !messageHasUsage(msg)) continue
+    if (msg.contextTokens !== undefined) return msg.contextTokens
+    const sum = (msg.tokens?.input ?? 0) + (msg.tokens?.cache?.read ?? 0)
+    if (sum > 0) return sum
+  }
+  return fallback
+}
+
 export function shortModelName(modelId: string): string {
   if (!modelId) return ""
   return modelId.includes("/") ? (modelId.split("/").pop() ?? modelId) : modelId

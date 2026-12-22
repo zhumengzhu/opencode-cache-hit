@@ -12,6 +12,7 @@ import {
   aggregateSubAgents,
   withModelFallback,
   reconcileMainSessionSnapshot,
+  latestContextTokens,
 } from "../src/stats.ts"
 import type { SubAgentSummary } from "../src/types.ts"
 
@@ -337,5 +338,71 @@ describe("withModelFallback", () => {
     const result = withModelFallback(snap, [])
     expect(result.model).toBe("")
     expect(result.providerID).toBe("")
+  })
+})
+
+describe("latestContextTokens", () => {
+  test("prefers explicit contextTokens on the latest ACP multi-step turn", () => {
+    const result = latestContextTokens(
+      [
+        {
+          role: "assistant",
+          tokens: { input: 5_000, output: 100, cache: { read: 80_000, write: 0 } },
+        },
+        {
+          role: "assistant",
+          tokens: { input: 100_000, output: 2_000, cache: { read: 250_000, write: 0 } },
+          contextTokens: 90_000,
+        },
+      ],
+      999_999,
+    )
+    expect(result).toBe(90_000)
+  })
+
+  test("falls back to input + cache.read on non-ACP turns", () => {
+    const result = latestContextTokens(
+      [
+        {
+          role: "assistant",
+          tokens: { input: 12_000, output: 500, cache: { read: 48_000, write: 1_000 } },
+        },
+      ],
+      999_999,
+    )
+    expect(result).toBe(60_000)
+  })
+
+  test("skips user, compaction/summary, and zero-usage messages", () => {
+    const result = latestContextTokens(
+      [
+        {
+          role: "assistant",
+          tokens: { input: 10_000, output: 200, cache: { read: 40_000, write: 0 } },
+        },
+        {
+          role: "assistant",
+          summary: true,
+          tokens: { input: 200_000, output: 100, cache: { read: 50_000, write: 0 } },
+        },
+        {
+          role: "assistant",
+          tokens: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+        },
+        { role: "user" },
+      ],
+      999_999,
+    )
+    expect(result).toBe(50_000)
+  })
+
+  test("returns fallback when no message has positive context occupancy", () => {
+    expect(latestContextTokens([], 42_000)).toBe(42_000)
+    expect(
+      latestContextTokens(
+        [{ role: "assistant", tokens: { input: 0, output: 10, cache: { read: 0, write: 0 } } }],
+        42_000,
+      ),
+    ).toBe(42_000)
   })
 })

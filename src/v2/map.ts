@@ -78,14 +78,36 @@ export function extractAcpTurnTokens(native: unknown): AssistantMessage["tokens"
 
 function extractContextOccupancy(tokens: V2Message["tokens"]): number | undefined {
   if (!tokens) return undefined
-  const sum = (tokens.input ?? 0) + (tokens.cache?.read ?? 0)
+  const sum = tokens.input + tokens.cache.read
   return Number.isFinite(sum) && sum > 0 ? sum : undefined
+}
+
+/**
+ * Resolve billing `tokens` and optional single-step `contextTokens` across
+ * ordered V2 sources (e.g., store row then step event). Prefers
+ * `native.acp.turnTokens` from any source before falling back to raw `tokens`,
+ * and always returns a fresh copy so callers cannot mutate host state.
+ */
+function resolveV2Tokens(
+  ...sources: ReadonlyArray<{ native?: unknown; tokens?: V2Message["tokens"] } | undefined>
+): Pick<AssistantMessage, "tokens" | "contextTokens"> {
+  let acpTurnTokens: AssistantMessage["tokens"]
+  let rawTokens: V2Message["tokens"]
+  let contextTokens: number | undefined
+  for (const source of sources) {
+    if (!source) continue
+    acpTurnTokens ??= extractAcpTurnTokens(source.native)
+    rawTokens ??= source.tokens
+    contextTokens ??= extractContextOccupancy(source.tokens)
+  }
+  if (!acpTurnTokens) return { tokens: cloneTokens(rawTokens) }
+  return contextTokens !== undefined
+    ? { tokens: acpTurnTokens, contextTokens }
+    : { tokens: acpTurnTokens }
 }
 
 /** V2 keeps role in `type` and embeds model ids; the contract reads flat fields. */
 export function toAssistantMessage(row: V2Message, sessionID?: string): AssistantMessage {
-  const acpTurnTokens = extractAcpTurnTokens(row.native)
-  const contextTokens = acpTurnTokens ? extractContextOccupancy(row.tokens) : undefined
   return {
     id: row.id,
     messageID: row.id,
@@ -99,8 +121,7 @@ export function toAssistantMessage(row: V2Message, sessionID?: string): Assistan
     summary: row.type === "compaction" ? true : undefined,
     finish: row.finish,
     time: toMessageTime(row.time),
-    tokens: acpTurnTokens ?? cloneTokens(row.tokens),
-    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...resolveV2Tokens(row),
     sessionID,
   }
 }
@@ -125,12 +146,6 @@ export function stepMessage(input: {
   defaultFinish?: string
 }): AssistantMessage {
   const info = input.row ? toAssistantMessage(input.row, input.sessionID) : undefined
-  const rowHasValidNative = extractAcpTurnTokens(input.row?.native) !== undefined
-  const eventTurnTokens = rowHasValidNative ? undefined : extractAcpTurnTokens(input.event.data?.native)
-  const hasAcpTurnTokens = rowHasValidNative || eventTurnTokens !== undefined
-  const contextTokens = hasAcpTurnTokens
-    ? (extractContextOccupancy(input.row?.tokens) ?? extractContextOccupancy(input.event.data?.tokens))
-    : undefined
   const messageID = input.event.data?.assistantMessageID ?? ""
   return {
     ...info,
@@ -143,14 +158,7 @@ export function stepMessage(input: {
     providerID: info?.providerID ?? input.meta?.model?.providerID,
     cost: info?.cost ?? input.event.data?.cost,
     finish: info?.finish ?? input.event.data?.finish ?? input.defaultFinish,
-    // Prefer `native.acp.turnTokens` from either source before falling back to
-    // `tokens`, so a store row carrying context-only tokens without `native`
-    // cannot shadow the event's billing override.
-    tokens:
-      (rowHasValidNative ? info?.tokens : eventTurnTokens) ??
-      info?.tokens ??
-      input.event.data?.tokens,
-    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...resolveV2Tokens(input.row, input.event.data),
     // The step end is the durable completion; keep it when the store lags.
     time: {
       created: info?.time?.created ?? input.meta?.started ?? input.event.created ?? Date.now(),

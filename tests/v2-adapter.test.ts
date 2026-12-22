@@ -427,6 +427,8 @@ describe("V2 → internal shape mapping", () => {
       sessionID: "ses_1",
     })
     expect(stepped.tokens).toEqual(fallback)
+    expect(stepped.tokens).not.toBe(fallback)
+    expect(stepped.tokens?.cache).not.toBe(fallback.cache)
   })
 })
 
