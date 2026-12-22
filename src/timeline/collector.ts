@@ -3,7 +3,7 @@ import type { ItlTracker } from "../itl-tracker.ts"
 import type { ToolTimingTracker } from "../tool-timing.ts"
 import type { DynamicPricingConfig, TimelineConfig } from "../plugin-config.ts"
 import type { AssistantMessage, ProviderInfo } from "../types.ts"
-import { billingCost } from "../dynamic-pricing/context.ts"
+import { billingCost, effectiveContextTokens } from "../dynamic-pricing/context.ts"
 import { resolveModelCost } from "../dynamic-pricing/lookup.ts"
 import { assistantMessageToRecord } from "./records.ts"
 import { isInteractiveAssistantMessage } from "../stats.ts"
@@ -116,7 +116,7 @@ export function createTimelineCollector(opts: {
           rec.modelId,
           {
             now: msg.time?.created,
-            contextTokens: rec.contextTokens ?? (rec.input + rec.cacheRead),
+            contextTokens: effectiveContextTokens(rec.input, rec.cacheRead, rec.contextTokens),
             rules: opts.getDynamicPricing(),
           },
         )

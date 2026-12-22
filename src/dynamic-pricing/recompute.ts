@@ -1,5 +1,5 @@
 import type { ProviderInfo, SubAgentSummary } from "../types.ts"
-import { billingCost } from "./context.ts"
+import { billingCost, effectiveContextTokens } from "./context.ts"
 import { resolveModelCost } from "./lookup.ts"
 import type { DynamicPricingConfig } from "./types.ts"
 
@@ -23,7 +23,7 @@ export function recomputeSubAgentCost(
   if (input + output + reasoning + cacheRead + cacheWrite === 0) return null
   const resolved = resolveModelCost(providers, sub.providerID, sub.model, {
     now: sub.created,
-    contextTokens: input + cacheRead,
+    contextTokens: effectiveContextTokens(input, cacheRead, sub.contextTokens),
     rules,
   })
   if (!resolved) return null
@@ -61,7 +61,7 @@ export function recomputeRecordCost(
   const cacheRead = record.cacheRead ?? 0
   const cacheWrite = record.cacheWrite ?? 0
   if (input + output + reasoning + cacheRead + cacheWrite === 0) return null
-  const contextTokens = record.contextTokens ?? (input + cacheRead)
+  const contextTokens = effectiveContextTokens(input, cacheRead, record.contextTokens)
 
   const byId = record.providerId
     ? resolveModelCost(providers, record.providerId, modelId, {

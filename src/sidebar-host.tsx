@@ -29,6 +29,7 @@ import {
   emptySessionSnapshot,
   aggregateFromSessionObject,
   aggregateSessionFromMessages,
+  latestContextTokens,
   mainSessionHasStats,
   subAgentHasStats,
   toSubAgentSummary,
@@ -204,7 +205,10 @@ export function CacheHitSidebarHost(props: {
             const speed = msgs
               ? (useTps ? computeAvgTokenSpeed(msgs) || undefined : computeAvgTokenTpotMs(msgs))
               : undefined
-            return toSubAgentSummary(cid, merged, speed, created)
+            const contextTokens = msgs?.length
+              ? latestContextTokens(msgs, merged.input + merged.cacheRead)
+              : undefined
+            return toSubAgentSummary(cid, merged, speed, created, contextTokens)
           }
         }
         const msgs = props.api.state.session.messages(cid)
@@ -212,7 +216,8 @@ export function CacheHitSidebarHost(props: {
         const snap = aggregateSessionFromMessages(msgs)
         if (!subAgentHasStats(snap)) return null
         const speed = useTps ? computeAvgTokenSpeed(msgs) || undefined : computeAvgTokenTpotMs(msgs)
-        return toSubAgentSummary(cid, snap, speed, created)
+        const contextTokens = latestContextTokens(msgs, snap.input + snap.cacheRead)
+        return toSubAgentSummary(cid, snap, speed, created, contextTokens)
       })
       .filter(Boolean) as SubAgentSummary[]
   })

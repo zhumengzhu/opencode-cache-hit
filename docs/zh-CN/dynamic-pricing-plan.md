@@ -35,7 +35,7 @@ src/use-cache-hit-metrics.ts：pricing memo = computePricing(...)
 实现前确认：插件类型与逻辑均未覆盖上下文分档，但**运行时数据可得**：
 
 - 配置层（opencode.json 的 ProviderConfig）的 `cost.context_over_200k` 会被 opencode 运行时转为 `tiers[]` / `experimentalOver200K`；`api.state.provider` 暴露的是运行时格式（SDK 已确认，含 `tier:{type:"context",size}`）。
-- 插件通过 `normalizeRuntimeCost` 归一化为内部上下文档（含档位阈值），按总上下文（`input + cacheRead`）选档。
+- 插件通过 `normalizeRuntimeCost` 归一化为内部上下文档（含档位阈值），按单步上下文（`contextTokens ?? (input + cacheRead)`）选档。
 
 ## 4. 方案：统一计价引擎（双维度正交）
 
@@ -57,7 +57,7 @@ type PriceTier = {
 
 选择顺序（fallback 链）：
 1. **用户配置的显式档**（`dynamicPricing.providers[...]`，含时段档 / 自定义上下文档）
-2. **`state.provider` 自带运行时上下文档**（`tiers[]` / `experimentalOver200K`，已归一化）→ 按总上下文（`input + cacheRead`）选档（零配置即支持 GPT-5.6 类模型）
+2. **`state.provider` 自带运行时上下文档**（`tiers[]` / `experimentalOver200K`，已归一化）→ 按单步上下文（`contextTokens ?? (input + cacheRead)`）选档（零配置即支持 GPT-5.6 类模型）
 3. **静态基础档**（现状行为，兜底）
 
 ### 4.2 配置设计（新增 `dynamicPricing` 段）
@@ -133,7 +133,7 @@ computePricing(providers, providerID, modelID, cacheRead,
 
 ### 4.5 已发生成本（msg.cost）修正
 
-- **主会话**：`recomputeSessionCost` 逐条用 `msg.time.created`（时段）＋ 总上下文 `input + cacheRead`（上下文档）→ 该 msg 有效价格 × 用量 → 累加。动态规则生效时展示重算值（标注 `≈`），否则回退 `msg.cost`。
+- **主会话**：`recomputeSessionCost` 逐条用 `msg.time.created`（时段）＋ 单步上下文 `contextTokens ?? (input + cacheRead)`（上下文档）→ 该 msg 有效价格 × 用量 → 累加。动态规则生效时展示重算值（标注 `≈`），否则回退 `msg.cost`。
 - **子 agent**：`SubAgentSummary.created` 来自 `session.list`（`session-list.ts` → `child-session-sync.ts`），按会话创建时刻重算（`recomputeSubAgentCost`）；**无 created 时直接回退 msg.cost，不做近似**（无法确定时段不猜测）。
 - **timeline 离线重算**：dashboard 读取 opencode.json（JSONC 感知）的 provider 单价，逐条按记录时刻重算并注入 `dynCost`。
 

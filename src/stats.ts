@@ -1,4 +1,5 @@
 import type { AssistantMessage, SessionObject, SessionSnapshot, SubAgentSummary } from "./types.ts"
+import { effectiveContextTokens } from "./dynamic-pricing/context.ts"
 
 export function mainSessionHasStats(main: SessionSnapshot): boolean {
   return (
@@ -62,6 +63,9 @@ const ADDITIVE_SESSION_FIELDS = ["input", "output", "reasoning", "cacheRead", "c
  *   base is stale/incomplete, so the whole message snapshot wins rather than
  *   mixing fields from two snapshots. An incomplete history can still provide
  *   that proof; a subset that does not exceed the base never displaces it.
+ * - Assumes host `session.get().tokens` is billing-shaped (not context-only
+ *   occupancy): ACP bridges accumulate `PromptResponse.usage` into
+ *   `session.usage.updated` and skip zero-usage interrupted turns.
  */
 export function reconcileMainSessionSnapshot(
   base: SessionSnapshot,
@@ -79,6 +83,7 @@ export function toSubAgentSummary(
   snap: SessionSnapshot,
   speed?: number,
   created?: number,
+  contextTokens?: number,
 ): SubAgentSummary {
   return {
     id,
@@ -90,6 +95,7 @@ export function toSubAgentSummary(
     reasoning: snap.reasoning,
     cacheRead: snap.cacheRead,
     cacheWrite: snap.cacheWrite,
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
     speed,
     created,
   }
@@ -273,16 +279,18 @@ export function computePerCallHitTrend(messages: readonly AssistantMessage[]): P
 }
 
 /**
- * Single-step context window occupancy of the latest interactive assistant turn
- * with usage, preferring explicit `contextTokens` (ACP multi-step turns) over
- * `input + cache.read`, falling back to `fallback` when no turn has positive context.
+ * Single-step context window occupancy of the latest interactive assistant turn,
+ * preferring explicit `contextTokens` (including zero-billing interrupted ACP
+ * turns) over `input + cache.read`, falling back to `fallback` when no turn has
+ * positive context.
  */
 export function latestContextTokens(messages: readonly AssistantMessage[], fallback: number): number {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]
-    if (!msg || !messageHasUsage(msg)) continue
+    if (!msg || msg.role !== "assistant" || !isInteractiveAssistantMessage(msg)) continue
     if (msg.contextTokens !== undefined) return msg.contextTokens
-    const sum = (msg.tokens?.input ?? 0) + (msg.tokens?.cache?.read ?? 0)
+    if (!messageHasUsage(msg)) continue
+    const sum = effectiveContextTokens(msg.tokens?.input ?? 0, msg.tokens?.cache?.read ?? 0)
     if (sum > 0) return sum
   }
   return fallback

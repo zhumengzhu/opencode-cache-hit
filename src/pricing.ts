@@ -1,7 +1,7 @@
 import type { AssistantMessage, ModelCost, ProviderInfo, SubAgentSummary } from "./types.ts"
 import type { DynamicPricingConfig } from "./dynamic-pricing/types.ts"
 import { lookupModelCost, resolveModelCost } from "./dynamic-pricing/lookup.ts"
-import { billingCost } from "./dynamic-pricing/context.ts"
+import { billingCost, effectiveContextTokens } from "./dynamic-pricing/context.ts"
 import { isInteractiveAssistantMessage } from "./stats.ts"
 
 export type { ModelCost } from "./types.ts"
@@ -96,7 +96,7 @@ export function computeSessionPricing(
     }
     const resolved = resolveModelCost(providers, message.providerID ?? "", message.modelID ?? "", {
       now: message.time?.created,
-      contextTokens: message.contextTokens ?? (input + cacheRead),
+      contextTokens: effectiveContextTokens(input, cacheRead, message.contextTokens),
       rules,
     })
     if (!resolved) {
@@ -155,7 +155,7 @@ export function computeSubsSaved(
   for (const sub of subs) {
     const p = computePricing(providers, sub.providerID, sub.model, sub.cacheRead, {
       ...ctx,
-      contextTokens: sub.input + sub.cacheRead,
+      contextTokens: effectiveContextTokens(sub.input, sub.cacheRead, sub.contextTokens),
     })
     total += p.saved
   }

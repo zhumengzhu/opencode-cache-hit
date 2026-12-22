@@ -396,6 +396,25 @@ describe("latestContextTokens", () => {
     expect(result).toBe(50_000)
   })
 
+  test("returns contextTokens on zero-billing interrupted ACP turns", () => {
+    const result = latestContextTokens(
+      [
+        {
+          role: "assistant",
+          tokens: { input: 50_000, output: 100, cache: { read: 0, write: 0 } },
+        },
+        {
+          role: "assistant",
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          cost: 0,
+          contextTokens: 337_161,
+        },
+      ],
+      999_999,
+    )
+    expect(result).toBe(337_161)
+  })
+
   test("returns fallback when no message has positive context occupancy", () => {
     expect(latestContextTokens([], 42_000)).toBe(42_000)
     expect(

@@ -137,6 +137,40 @@ describe("computeSubsSaved", () => {
     const result = computeSubsSaved(subs, MOCK_PROVIDERS)
     expect(result).toBeCloseTo(2.7, 10)
   })
+
+  test("prefers sub.contextTokens over cumulative input + cacheRead for >200k tiering", () => {
+    const providers: ProviderInfo[] = [
+      {
+        id: "openai",
+        models: {
+          "gpt-5.6": {
+            cost: {
+              input: 1.0,
+              output: 3.0,
+              cache: { read: 0.1, write: 0 },
+              context_over_200k: { input: 2.0, output: 6.0, cache: { read: 0.2, write: 0 } },
+            },
+          },
+        },
+      },
+    ]
+    const subs: SubAgentSummary[] = [
+      {
+        id: "s-tiered",
+        model: "gpt-5.6",
+        providerID: "openai",
+        cost: 0,
+        input: 100_000,
+        output: 10_000,
+        reasoning: 0,
+        cacheRead: 250_000,
+        cacheWrite: 0,
+        contextTokens: 90_000,
+      },
+    ]
+    // Base tier savings: 250_000 * (1.0 - 0.1) / 1M = 0.225 (over tier would be 0.45).
+    expect(computeSubsSaved(subs, providers)).toBeCloseTo(0.225, 10)
+  })
 })
 
 describe("computeSessionPricing", () => {
