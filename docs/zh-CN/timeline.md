@@ -248,7 +248,7 @@ export type LlmCallRecord = {
 1. 可选 `rotateMaxBytes`：写**前**若当日活跃文件 ≥ 阈值 → 链式 rename（见 § 轮转与清理）。
 2. `appendFile` 一行 JSON。
 3. 可选 `maxLinesPerFile`：写**后**读回活跃文件，只保留最后 N 行（**删行**，不生成 `.1`）。
-4. 事件驱动：`message` 事件 → `handleMessage()` → fire-and-forget `appendFile`。无轮询；单进程内 `handleMessage()` 用有界内存集合（FIFO 淘汰，上限 4,096 条，`dispose()` 时清空，`resetForRootChange()` 保留）记录已完成的 `messageKey` 以跳过重复完成写入，同时 `flushIncomplete: true` 在未完成前仍允许每次流式 flush 写入。**读取端**（`timeline-dashboard.ts` 与 `plot-hit-rate.ts`）按 `messageKey` 折叠重复行（例如来自 `flushIncomplete: true` 或多进程并发写入），保留最新 `recordedAt` 的记录且不允许未完成行覆盖已完成行。
+4. 事件驱动：`message` 事件 → `handleMessage()` → fire-and-forget `appendFile`。无轮询；单进程内 `handleMessage()` 用有界 FIFO Map（上限 4,096 条，`dispose()` 时清空，`resetForRootChange()` 保留）按已完成 `messageKey` 记录最近一次写入的内容指纹（不含 `recordedAt`）：内容完全相同的重复完成事件会被跳过，而携带新字段的完成更新（例如后到的 `ttftMs` 或修正后的 `tokens` / `cost` / `finish`）以及 `flushIncomplete: true` 的流式 flush 仍会追加写入。**读取端**（`timeline-dashboard.ts` 与 `plot-hit-rate.ts`，共用 `src/timeline/dedupe.ts` 的 `mergeRecordInto`）按 `messageKey` 折叠重复行，保留最新 `recordedAt` 的记录且不允许未完成行覆盖已完成行。
 
 ## 轮转与清理
 
@@ -290,7 +290,7 @@ export type LlmCallRecord = {
 
 ### 收集
 
-- `message` 事件携带完整 `Message` 对象。collector 直接订阅事件——无轮询，单进程内通过有界内存集合对已完成 `messageKey` 去重（来自 `flushIncomplete: true` 或多进程并发的重复 `messageKey` 行在读取端折叠，见 § 写入流程）。
+- `message` 事件携带完整 `Message` 对象。collector 直接订阅事件——无轮询，单进程内通过有界 FIFO Map 对内容完全相同的已完成 `messageKey` 快照去重（更新后的完成快照、`flushIncomplete: true` 流式写入或多进程并发的重复 `messageKey` 行在读取端折叠，见 § 写入流程）。
 - 切换主 session：`resetForRootChange()` 清空 collector 内存；`sidebar-host` 重置 `toolTiming`，而 `firstPartTime` 在插件生命周期内跨 session 保留（全局 500 条 FIFO 上限覆盖所有访问过的 session；条目被淘汰后 `generationDurationMs` 回退为 `completed - created`，侧边栏 TTFT 显示 `—`）；新 session 的事件自然到达。**`timeline` 配置**（含 `enabled`、`toolSummary`、`dir`）在切换主 session 时从 `cache-hit.json` 重读，与 `display` / `cacheTTL` / `dynamicPricing` / `cost` 相同；同 session 内改配置且不切换 session 时需重载插件才生效。
 - 重启安全：启动前的消息已在上次 session 中写入 JSONL。无需回放，无需扫描。
 

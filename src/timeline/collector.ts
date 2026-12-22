@@ -6,6 +6,7 @@ import type { AssistantMessage, ProviderInfo } from "../types.ts"
 import { billingCost } from "../dynamic-pricing/context.ts"
 import { resolveModelCost } from "../dynamic-pricing/lookup.ts"
 import { assistantMessageToRecord } from "./records.ts"
+import { completeRecordFingerprint, createBoundedFifoMap } from "./dedupe.ts"
 import { isInteractiveAssistantMessage } from "../stats.ts"
 import {
   appendTimelineRecord,
@@ -50,7 +51,7 @@ export function createTimelineCollector(opts: {
 
   let activeDateKey = localDateKey()
   let memory: LlmCallRecord[] = []
-  const completedKeys = new Set<string>()
+  const completedFingerprints = createBoundedFifoMap<string, string>(MAX_COMPLETED_KEYS)
   let disposed = false
   let purgeDone = false
 
@@ -110,7 +111,9 @@ export function createTimelineCollector(opts: {
       q && q.count,
     )
     if (!rec) return
-    if (rec.isComplete && rec.messageKey && completedKeys.has(rec.messageKey)) return
+    if (!config.flushIncomplete && !rec.isComplete) return
+    // Skip records with invalid timestamps (e.g. uninitialised epoch 1970)
+    if (rec.created.startsWith("1970")) return
     if (rec.cost === 0 && opts.getDynamicPricing) {
       const totalTokens = rec.input + rec.output + rec.reasoning + rec.cacheRead + rec.cacheWrite
       if (totalTokens > 0) {
@@ -136,16 +139,11 @@ export function createTimelineCollector(opts: {
         }
       }
     }
-    if (!config.flushIncomplete && !rec.isComplete) return
-    // Skip records with invalid timestamps (e.g. uninitialised epoch 1970)
-    if (rec.created.startsWith("1970")) return
 
     if (rec.isComplete && rec.messageKey) {
-      if (completedKeys.size >= MAX_COMPLETED_KEYS) {
-        const oldest = completedKeys.values().next().value
-        if (oldest !== undefined) completedKeys.delete(oldest)
-      }
-      completedKeys.add(rec.messageKey)
+      const fp = completeRecordFingerprint(rec)
+      if (completedFingerprints.get(rec.messageKey) === fp) return
+      completedFingerprints.set(rec.messageKey, fp)
     }
 
     const logsDir = resolveTimelineDir(config)
@@ -165,7 +163,7 @@ export function createTimelineCollector(opts: {
     dispose: () => {
       disposed = true
       memory = []
-      completedKeys.clear()
+      completedFingerprints.clear()
     },
     memoryRecords: () => {
       const max = opts.getConfig().maxMemoryRows

@@ -237,7 +237,7 @@ Example values above; code defaults below (`enabled: false`, rotation `0` except
 1. Optional size roll **before** append.
 2. `appendFile` one JSON line.
 3. Optional line trim **after** append.
-4. Event-driven: `message` event → `handleMessage()` → fire-and-forget `appendFile`. No polling; within a single process, `handleMessage()` tracks completed `messageKey`s in a bounded in-memory set (4,096 entries with FIFO eviction, cleared on `dispose()`, preserved across `resetForRootChange()`) so duplicate completed updates are not re-written, while `flushIncomplete: true` still writes each mid-stream flush until completion. Readers (`timeline-dashboard.ts` and `plot-hit-rate.ts`) collapse duplicate `messageKey` lines (e.g., from `flushIncomplete: true` or concurrent OpenCode processes) by keeping the latest `recordedAt` and never letting an incomplete record replace a complete one.
+4. Event-driven: `message` event → `handleMessage()` → fire-and-forget `appendFile`. No polling; within a single process, `handleMessage()` tracks the latest written content fingerprint (excluding `recordedAt`) per completed `messageKey` in a bounded FIFO map (4,096 entries, cleared on `dispose()`, preserved across `resetForRootChange()`). Identical completed duplicates are skipped, while updated completed snapshots (e.g., late `ttftMs` or corrected `tokens` / `cost` / `finish`) and `flushIncomplete: true` mid-stream flushes are appended. Readers (`timeline-dashboard.ts` and `plot-hit-rate.ts`, sharing `mergeRecordInto` in `src/timeline/dedupe.ts`) collapse duplicate `messageKey` lines by keeping the latest `recordedAt` and never letting an incomplete record replace a complete one.
 
 ## Rotation and retention
 
@@ -277,7 +277,7 @@ New filename after midnight; previous days remain until cleanup runs.
 
 ### Collection
 
-- `message` event carries the full `Message` object. The collector subscribes directly — no polling, with per-process deduplication of completed `messageKey`s via a bounded in-memory set (duplicate `messageKey` lines from `flushIncomplete: true` or concurrent writers are collapsed on read; see § Write pipeline).
+- `message` event carries the full `Message` object. The collector subscribes directly — no polling, with per-process content-aware deduplication of identical completed `messageKey` snapshots via a bounded FIFO map (updated completed snapshots, `flushIncomplete: true` flushes, and concurrent-writer duplicates are collapsed on read; see § Write pipeline).
 - Switching main session: `resetForRootChange()` clears collector memory; `toolTiming` resets in `sidebar-host`, while `firstPartTime` is retained across session switches for the plugin's lifetime (global 500-entry FIFO cap across all visited sessions — once evicted, `generationDurationMs` falls back to `completed - created` and sidebar TTFT renders `—`); events for the new session arrive naturally. **`timeline` config** (including `enabled`, `toolSummary`, `dir`) is re-read from `cache-hit.json` on main session switch — same as `display` / `cacheTTL` / `dynamicPricing` / `cost`; edits mid-session without switching sessions require a plugin reload.
 - Restarts are safe: messages before startup were already written to JSONL in the previous session. No replay, no scan.
 

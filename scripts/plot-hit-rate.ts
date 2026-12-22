@@ -7,7 +7,7 @@
  *   bun scripts/plot-hit-rate.ts logs/timeline-2026-05-31.jsonl --by-root -o hit.svg
  */
 
-import { pushDedupedRecord } from "./dedupe-records.ts"
+import { mergeRecordInto } from "../src/timeline/dedupe.ts"
 
 export type Row = {
   rootSessionId?: string
@@ -53,7 +53,7 @@ export async function loadRecords(path: string, root?: string): Promise<Row[]> {
   for (const line of text.split("\n")) {
     const s = line.trim()
     if (!s) continue
-    pushDedupedRecord(deduped, indexByKey, JSON.parse(s) as Row)
+    mergeRecordInto(deduped, indexByKey, JSON.parse(s) as Row)
   }
   return deduped.filter((rec) => {
     if (root && rec.rootSessionId !== root) return false

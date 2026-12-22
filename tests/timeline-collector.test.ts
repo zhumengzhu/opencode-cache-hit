@@ -523,7 +523,70 @@ describe("createTimelineCollector (event-driven)", () => {
     expect(c.memoryRecords()).toHaveLength(0)
   })
 
-  test("evicts oldest completed messageKeys FIFO after 4,096 entries and clears on dispose", async () => {
+  test("writes updated complete record when ttftMs arrives after initial completion", async () => {
+    const ttft = createFirstPartTimeTracker()
+    const appended: LlmCallRecord[] = []
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true },
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      firstPartTime: ttft,
+      append: async (_p, rec) => {
+        appended.push(rec)
+      },
+    })
+    const completedMsg = msg({ id: "late_ttft", time: { created: 1700000000000, completed: 1700000003000 } })
+    c.handleMessage("root1", completedMsg)
+    ttft.handlePart("late_ttft", "text", 1700000000500, "sdk")
+    c.handleMessage("root1", completedMsg)
+    // Identical repeat of the updated snapshot is skipped
+    c.handleMessage("root1", completedMsg)
+
+    await new Promise((r) => setTimeout(r, 50))
+    expect(appended).toHaveLength(2)
+    expect(appended[0].ttftMs).toBeUndefined()
+    expect(appended[1].ttftMs).toBe(500)
+    expect(appended[1].ttftSource).toBe("sdk")
+  })
+
+  test("writes updated complete record when tokens, cost, or finish change, and skips identical repeats", async () => {
+    const appended: LlmCallRecord[] = []
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true },
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      append: async (_p, rec) => {
+        appended.push(rec)
+      },
+    })
+    const initial = msg({
+      id: "corr1",
+      cost: 0,
+      tokens: { input: 1000, output: 0, cache: { read: 0, write: 0 } },
+    })
+    const corrected = msg({
+      id: "corr1",
+      cost: 0.25,
+      finish: "stop",
+      tokens: { input: 1000, output: 500, cache: { read: 9000, write: 0 } },
+    })
+    c.handleMessage("root1", initial)
+    c.handleMessage("root1", initial)
+    c.handleMessage("root1", corrected)
+    c.handleMessage("root1", corrected)
+
+    await new Promise((r) => setTimeout(r, 50))
+    expect(appended).toHaveLength(2)
+    expect(appended[0].output).toBe(0)
+    expect(appended[0].cost).toBe(0)
+    expect(appended[1].output).toBe(500)
+    expect(appended[1].cacheRead).toBe(9000)
+    expect(appended[1].cost).toBe(0.25)
+    expect(appended[1].finish).toBe("stop")
+    expect(appended[1].hitPercent).toBe(90)
+  })
+
+  test("evicts oldest completed messageKeys FIFO after 4,096 entries and ignores calls after dispose", async () => {
     const appended: LlmCallRecord[] = []
     const c = collector({
       config: { ...DEFAULT_TIMELINE, enabled: true, maxMemoryRows: 10 },
