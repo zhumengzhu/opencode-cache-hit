@@ -196,28 +196,28 @@ export function CacheHitSidebarHost(props: {
     return childIds()
       .map((cid) => {
         const created = createdById.get(cid)
+        const buildSummary = (snap: ReturnType<typeof emptySessionSnapshot>, msgs: AssistantMessage[] | undefined) => {
+          const speed = msgs
+            ? (useTps ? computeAvgTokenSpeed(msgs) || undefined : computeAvgTokenTpotMs(msgs))
+            : undefined
+          const contextTokens = msgs?.length
+            ? latestContextTokens(msgs, snap.input + snap.cacheRead)
+            : undefined
+          return toSubAgentSummary(cid, snap, speed, created, contextTokens)
+        }
         const session = props.api.state.session.get?.(cid)
         if (session) {
           const snap = aggregateFromSessionObject(session)
           if (subAgentHasStats(snap)) {
             const msgs = props.api.state.session.messages(cid)
-            const merged = msgs ? withModelFallback(snap, msgs) : snap
-            const speed = msgs
-              ? (useTps ? computeAvgTokenSpeed(msgs) || undefined : computeAvgTokenTpotMs(msgs))
-              : undefined
-            const contextTokens = msgs?.length
-              ? latestContextTokens(msgs, merged.input + merged.cacheRead)
-              : undefined
-            return toSubAgentSummary(cid, merged, speed, created, contextTokens)
+            return buildSummary(msgs ? withModelFallback(snap, msgs) : snap, msgs)
           }
         }
         const msgs = props.api.state.session.messages(cid)
         if (!msgs?.length) return null
         const snap = aggregateSessionFromMessages(msgs)
         if (!subAgentHasStats(snap)) return null
-        const speed = useTps ? computeAvgTokenSpeed(msgs) || undefined : computeAvgTokenTpotMs(msgs)
-        const contextTokens = latestContextTokens(msgs, snap.input + snap.cacheRead)
-        return toSubAgentSummary(cid, snap, speed, created, contextTokens)
+        return buildSummary(snap, msgs)
       })
       .filter(Boolean) as SubAgentSummary[]
   })

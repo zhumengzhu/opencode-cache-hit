@@ -127,7 +127,7 @@ export function useCacheHitMetrics(props: {
     computeSessionPricing(metricInput(), props.providers(), dynamicRules()),
   )
 
-  // Sub-agent cache savings: level by current time-of-day + each child's total input (input + cacheRead).
+  // Sub-agent cache savings: level by current time-of-day + each child's single-step context (`sub.contextTokens ?? sub.input + sub.cacheRead`).
   const subsSaved = createMemo(() =>
     computeSubsSaved(subs(), props.providers(), {
       now: now(),

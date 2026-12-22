@@ -288,10 +288,13 @@ export function latestContextTokens(messages: readonly AssistantMessage[], fallb
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]
     if (!msg || msg.role !== "assistant" || !isInteractiveAssistantMessage(msg)) continue
-    if (msg.contextTokens !== undefined) return msg.contextTokens
-    if (!messageHasUsage(msg)) continue
-    const sum = effectiveContextTokens(msg.tokens?.input ?? 0, msg.tokens?.cache?.read ?? 0)
-    if (sum > 0) return sum
+    if (msg.contextTokens === undefined && !messageHasUsage(msg)) continue
+    const ctx = effectiveContextTokens(
+      msg.tokens?.input ?? 0,
+      msg.tokens?.cache?.read ?? 0,
+      msg.contextTokens,
+    )
+    if (msg.contextTokens !== undefined || ctx > 0) return ctx
   }
   return fallback
 }

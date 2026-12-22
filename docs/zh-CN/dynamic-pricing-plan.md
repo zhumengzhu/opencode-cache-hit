@@ -147,7 +147,7 @@ computePricing(providers, providerID, modelID, cacheRead,
 | 边界 | 口径 |
 |---|---|
 | 请求跨时段边界（11:59:59 发起） | 官方按请求时刻计费 → 用 `msg.time.created` 判定 |
-| 上下文大小判定 | `msg.tokens.input`（含缓存）；200k 阈值可配置 |
+| 上下文大小判定 | 单步上下文 `contextTokens ?? (input + cacheRead)`；200k 阈值可配置 |
 | `state.provider` 静态价滞后 | 显式 `levels` 绝对价绕开；倍率模式受影响 |
 | 时区 | 默认 Asia/Shanghai，可覆盖 |
 | 节假日 | 官方未声明差异，当前按每日同规则（未实现节假日感知） |
