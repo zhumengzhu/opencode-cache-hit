@@ -1,5 +1,4 @@
 import type { AssistantMessage, SessionObject, SessionSnapshot, SubAgentSummary } from "./types.ts"
-import { effectiveContextTokens } from "./dynamic-pricing/context.ts"
 
 export function mainSessionHasStats(main: SessionSnapshot): boolean {
   return (
@@ -276,27 +275,6 @@ export function computePerCallHitTrend(messages: readonly AssistantMessage[]): P
     hasTrend: Boolean(previous && !switched),
     state,
   }
-}
-
-/**
- * Single-step context window occupancy of the latest interactive assistant turn,
- * preferring explicit `contextTokens` (including zero-billing interrupted ACP
- * turns) over `input + cache.read`, falling back to `fallback` when no turn has
- * positive context.
- */
-export function latestContextTokens(messages: readonly AssistantMessage[], fallback: number): number {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i]
-    if (!msg || msg.role !== "assistant" || !isInteractiveAssistantMessage(msg)) continue
-    if (msg.contextTokens === undefined && !messageHasUsage(msg)) continue
-    const ctx = effectiveContextTokens(
-      msg.tokens?.input ?? 0,
-      msg.tokens?.cache?.read ?? 0,
-      msg.contextTokens,
-    )
-    if (msg.contextTokens !== undefined || ctx > 0) return ctx
-  }
-  return fallback
 }
 
 export function shortModelName(modelId: string): string {

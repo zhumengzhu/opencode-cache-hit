@@ -17,13 +17,12 @@ import {
   cacheHitRatio,
   computePerCallHitTrend,
   isInteractiveAssistantMessage,
-  latestContextTokens,
   mainSessionHasStats,
   reconcileMainSessionSnapshot,
   shortModelName,
 } from "./stats.ts"
 import { activeLineageKey, aggregateLineages, recentLineages } from "./lineage-stats.ts"
-import { computePricing, computeSessionPricing, computeSubsSaved, type PricingInfo } from "./pricing.ts"
+import { computePricing, computeSessionPricing, computeSubsSaved, latestContextTokens, type PricingInfo } from "./pricing.ts"
 import { recomputeSubAgentCost } from "./dynamic-pricing/recompute.ts"
 import { nextBoundaryMs } from "./dynamic-pricing/schedule.ts"
 import {

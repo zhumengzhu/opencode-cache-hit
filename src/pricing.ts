@@ -2,7 +2,7 @@ import type { AssistantMessage, ModelCost, ProviderInfo, SubAgentSummary } from 
 import type { DynamicPricingConfig } from "./dynamic-pricing/types.ts"
 import { lookupModelCost, resolveModelCost } from "./dynamic-pricing/lookup.ts"
 import { billingCost, effectiveContextTokens } from "./dynamic-pricing/context.ts"
-import { isInteractiveAssistantMessage } from "./stats.ts"
+import { compareAssistantMessages, isInteractiveAssistantMessage } from "./stats.ts"
 
 export type { ModelCost } from "./types.ts"
 export { lookupModelCost } from "./dynamic-pricing/lookup.ts"
@@ -144,6 +144,31 @@ export function computePricing(
     contextTier: resolved.contextTier,
     dynamic: resolved.explicit,
   }
+}
+
+/**
+ * Single-step context window occupancy of the chronologically latest interactive
+ * assistant turn, preferring explicit `contextTokens` (including zero-billing
+ * interrupted ACP turns) over `input + cache.read`, falling back to `fallback`
+ * when no turn has positive context.
+ */
+export function latestContextTokens(messages: readonly AssistantMessage[], fallback: number): number {
+  let latestMsg: AssistantMessage | undefined
+  let latestCtx = fallback
+  for (const msg of messages) {
+    if (!msg || msg.role !== "assistant" || !isInteractiveAssistantMessage(msg)) continue
+    const ctx = effectiveContextTokens(
+      msg.tokens?.input ?? 0,
+      msg.tokens?.cache?.read ?? 0,
+      msg.contextTokens,
+    )
+    if (msg.contextTokens === undefined && ctx <= 0) continue
+    if (!latestMsg || compareAssistantMessages(latestMsg, msg) <= 0) {
+      latestMsg = msg
+      latestCtx = ctx
+    }
+  }
+  return latestCtx
 }
 
 export function computeSubsSaved(

@@ -93,21 +93,27 @@ function resolveV2Tokens(
 ): Pick<AssistantMessage, "tokens" | "contextTokens"> {
   let acpTurnTokens: AssistantMessage["tokens"]
   let rawTokens: V2Message["tokens"]
-  let contextTokens: number | undefined
   for (const source of sources) {
     if (!source) continue
     acpTurnTokens ??= extractAcpTurnTokens(source.native)
     rawTokens ??= source.tokens
-    contextTokens ??= extractContextOccupancy(source.tokens)
   }
   if (!acpTurnTokens) return { tokens: cloneTokens(rawTokens) }
+  let contextTokens: number | undefined
+  for (const source of sources) {
+    if (!source?.tokens) continue
+    contextTokens = extractContextOccupancy(source.tokens)
+    if (contextTokens !== undefined) break
+  }
   return contextTokens !== undefined
     ? { tokens: acpTurnTokens, contextTokens }
     : { tokens: acpTurnTokens }
 }
 
-/** V2 keeps role in `type` and embeds model ids; the contract reads flat fields. */
-export function toAssistantMessage(row: V2Message, sessionID?: string): AssistantMessage {
+function toAssistantMessageBase(
+  row: V2Message,
+  sessionID?: string,
+): Omit<AssistantMessage, "tokens" | "contextTokens"> {
   return {
     id: row.id,
     messageID: row.id,
@@ -121,8 +127,15 @@ export function toAssistantMessage(row: V2Message, sessionID?: string): Assistan
     summary: row.type === "compaction" ? true : undefined,
     finish: row.finish,
     time: toMessageTime(row.time),
-    ...resolveV2Tokens(row),
     sessionID,
+  }
+}
+
+/** V2 keeps role in `type` and embeds model ids; the contract reads flat fields. */
+export function toAssistantMessage(row: V2Message, sessionID?: string): AssistantMessage {
+  return {
+    ...toAssistantMessageBase(row, sessionID),
+    ...resolveV2Tokens(row),
   }
 }
 
@@ -145,7 +158,7 @@ export function stepMessage(input: {
   /** Applied when neither the row nor the event names a finish (`step.failed` → "error", as V2 projects it). */
   defaultFinish?: string
 }): AssistantMessage {
-  const info = input.row ? toAssistantMessage(input.row, input.sessionID) : undefined
+  const info = input.row ? toAssistantMessageBase(input.row, input.sessionID) : undefined
   const messageID = input.event.data?.assistantMessageID ?? ""
   return {
     ...info,

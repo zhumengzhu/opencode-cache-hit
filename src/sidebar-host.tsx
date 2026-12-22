@@ -12,7 +12,7 @@ import {
 import { createToolTimingTracker } from "./tool-timing.ts"
 import { createItlTracker } from "./itl-tracker.ts"
 import { createInstantSpeedTracker } from "./instant-speed.ts"
-import type { AssistantMessage, SubAgentSummary, TuiApi } from "./types.ts"
+import type { AssistantMessage, SessionSnapshot, SubAgentSummary, TuiApi } from "./types.ts"
 import {
   invalidateStickyHistory,
   invalidateStickyMessage,
@@ -29,12 +29,12 @@ import {
   emptySessionSnapshot,
   aggregateFromSessionObject,
   aggregateSessionFromMessages,
-  latestContextTokens,
   mainSessionHasStats,
   subAgentHasStats,
   toSubAgentSummary,
   withModelFallback,
 } from "./stats.ts"
+import { latestContextTokens } from "./pricing.ts"
 import { createChildSessionSync } from "./child-session-sync.ts"
 import type { SessionListEntry } from "./session-list.ts"
 import { loadPluginConfig } from "./load-config.ts"
@@ -193,31 +193,30 @@ export function CacheHitSidebarHost(props: {
     void refreshTick()
     const useTps = display().speedUnit === "tps"
     const createdById = new Map(childEntries().map((e) => [e.id, e.created]))
+    const buildSummary = (cid: string, snap: SessionSnapshot, msgs: AssistantMessage[] | undefined) => {
+      const speed = msgs
+        ? (useTps ? computeAvgTokenSpeed(msgs) || undefined : computeAvgTokenTpotMs(msgs))
+        : undefined
+      const contextTokens = msgs?.length
+        ? latestContextTokens(msgs, snap.input + snap.cacheRead)
+        : undefined
+      return toSubAgentSummary(cid, snap, speed, createdById.get(cid), contextTokens)
+    }
     return childIds()
       .map((cid) => {
-        const created = createdById.get(cid)
-        const buildSummary = (snap: ReturnType<typeof emptySessionSnapshot>, msgs: AssistantMessage[] | undefined) => {
-          const speed = msgs
-            ? (useTps ? computeAvgTokenSpeed(msgs) || undefined : computeAvgTokenTpotMs(msgs))
-            : undefined
-          const contextTokens = msgs?.length
-            ? latestContextTokens(msgs, snap.input + snap.cacheRead)
-            : undefined
-          return toSubAgentSummary(cid, snap, speed, created, contextTokens)
-        }
         const session = props.api.state.session.get?.(cid)
         if (session) {
           const snap = aggregateFromSessionObject(session)
           if (subAgentHasStats(snap)) {
             const msgs = props.api.state.session.messages(cid)
-            return buildSummary(msgs ? withModelFallback(snap, msgs) : snap, msgs)
+            return buildSummary(cid, msgs ? withModelFallback(snap, msgs) : snap, msgs)
           }
         }
         const msgs = props.api.state.session.messages(cid)
         if (!msgs?.length) return null
         const snap = aggregateSessionFromMessages(msgs)
         if (!subAgentHasStats(snap)) return null
-        return buildSummary(snap, msgs)
+        return buildSummary(cid, snap, msgs)
       })
       .filter(Boolean) as SubAgentSummary[]
   })
