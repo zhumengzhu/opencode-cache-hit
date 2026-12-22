@@ -350,6 +350,8 @@ bun scripts/timeline-dashboard.ts --serve
 
 仪表盘的 Per-Call 表格新增 **Producer** 列与筛选器：`opencode/<version>`、`pi`、`dsh` 写入同一目录时仍可区分（没有该字段的旧记录显示为 `unknown`）。
 
+摘要区还包含 **Model Mix** 面板，按总 token 占比（input + output + cache read + cache write）对模型排序，每个模型显示占比条、百分比和紧凑 token 数；随当前筛选条件更新。
+
 ### Phase 2 — 侧栏「Timeline」折叠段
 
 - 在 `widget.tsx` 增加 `TuiSection`，展示最近 `maxMemoryRows` 条（窄屏每行一条）：

@@ -40,6 +40,7 @@ Default output: `/tmp/timeline-dashboard-YYYY-MM-DD-HHmmss.html` (timestamp suff
 
 **Features:**
 - Summary cards follow active filters (records, tokens, cost, avg hit rate)
+- Model Mix panel: ranked share of total tokens per model (colored bar, percentage, compact token count), also follows filters
 - Time / session / scope / model / text search filters
 - 3 Chart.js charts: token volume (stacked bar), hit rate + cost (dual axis), duration (bar)
 - Session summary table (mixed main+child scope shown as `main+child`), with `Avg TTFT` and `Avg TPS` columns
