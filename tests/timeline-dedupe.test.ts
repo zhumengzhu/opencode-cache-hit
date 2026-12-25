@@ -145,41 +145,42 @@ describe("completeRecordFingerprint", () => {
 })
 
 describe("createCompletedRecordDeduper", () => {
-  test("evicts oldest key FIFO, updates existing keys in place, rolls back safely, and clears", () => {
+  test("evicts oldest key FIFO, updates existing keys in place, ignores zero capacity, and clears", () => {
     const deduper = createCompletedRecordDeduper(2)
     const a1 = makeRecord({ messageKey: "s:a", cost: 0.01 })
     const a2 = makeRecord({ messageKey: "s:a", cost: 0.02 })
     const b1 = makeRecord({ messageKey: "s:b", cost: 0.01 })
     const c1 = makeRecord({ messageKey: "s:c", cost: 0.01 })
 
-    const rA1 = deduper.accept(a1)
-    expect(rA1).not.toBeNull()
-    expect(deduper.accept(a1)).toBeNull()
-    expect(deduper.accept(b1)).not.toBeNull()
+    expect(deduper.isDuplicate(a1)).toBe(false)
+    deduper.remember(a1)
+    expect(deduper.isDuplicate(a1)).toBe(true)
+    expect(deduper.isDuplicate(b1)).toBe(false)
+    deduper.remember(b1)
     expect(deduper.size).toBe(2)
 
     // Updating an existing key keeps capacity without evicting "s:b"
-    const rA2 = deduper.accept(a2)
-    expect(rA2).not.toBeNull()
+    expect(deduper.isDuplicate(a2)).toBe(false)
+    deduper.remember(a2)
     expect(deduper.size).toBe(2)
-    expect(deduper.accept(b1)).toBeNull()
-
-    // Stale rollback is a no-op once superseded by a2
-    rA1!.rollback()
-    expect(deduper.accept(a2)).toBeNull()
-
-    // Rolling back the latest update restores previous fingerprint (a1)
-    rA2!.rollback()
-    expect(deduper.accept(a1)).toBeNull()
-    expect(deduper.accept(a2)).not.toBeNull()
+    expect(deduper.isDuplicate(a1)).toBe(false)
+    expect(deduper.isDuplicate(a2)).toBe(true)
+    expect(deduper.isDuplicate(b1)).toBe(true)
 
     // Inserting a third key evicts oldest ("s:a")
-    expect(deduper.accept(c1)).not.toBeNull()
+    expect(deduper.isDuplicate(c1)).toBe(false)
+    deduper.remember(c1)
     expect(deduper.size).toBe(2)
-    expect(deduper.accept(a2)).not.toBeNull()
+    expect(deduper.isDuplicate(a2)).toBe(false)
+    expect(deduper.isDuplicate(b1)).toBe(true)
 
     deduper.clear()
     expect(deduper.size).toBe(0)
-    expect(deduper.accept(b1)).not.toBeNull()
+    expect(deduper.isDuplicate(b1)).toBe(false)
+
+    const disabled = createCompletedRecordDeduper(0)
+    disabled.remember(a1)
+    expect(disabled.size).toBe(0)
+    expect(disabled.isDuplicate(a1)).toBe(false)
   })
 })

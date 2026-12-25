@@ -137,7 +137,7 @@ When all sources fail (e.g. local models with no parts), `ttftMs` is omitted —
 
 **Streaming**
 
-- **Memory**: `collector.memoryRecords()` appends on each `handleMessage` (capped by `maxMemoryRows`).
+- **Memory**: `collector.memoryRecords()` appends on each accepted `handleMessage` (capped by `maxMemoryRows`).
 - **Disk**: append when `isComplete === true` unless `flushIncomplete: true`.
 
 ## Building records

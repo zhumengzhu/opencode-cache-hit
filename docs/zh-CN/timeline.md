@@ -146,7 +146,7 @@ export type LlmCallRecord = {
 
 **流式与落盘**
 
-- **内存**：每次 `handleMessage` 追加到 `collector.memoryRecords()`（受 `maxMemoryRows` 限制）。
+- **内存**：每次被接受的 `handleMessage` 追加到 `collector.memoryRecords()`（受 `maxMemoryRows` 限制）。
 - **落盘**：默认仅 `isComplete === true` 时 append；`flushIncomplete: true` 时也写未完成行。
 
 ## 从消息构建记录

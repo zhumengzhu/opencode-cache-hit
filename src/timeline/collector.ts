@@ -6,7 +6,7 @@ import type { AssistantMessage, ProviderInfo } from "../types.ts"
 import { billingCost } from "../dynamic-pricing/context.ts"
 import { resolveModelCost } from "../dynamic-pricing/lookup.ts"
 import { assistantMessageToRecord } from "./records.ts"
-import { createCompletedRecordDeduper, type CompletedDedupeReceipt } from "./dedupe.ts"
+import { createCompletedRecordDeduper } from "./dedupe.ts"
 import { isInteractiveAssistantMessage } from "../stats.ts"
 import {
   appendTimelineRecord,
@@ -140,17 +140,15 @@ export function createTimelineCollector(opts: {
       }
     }
 
-    let dedupeReceipt: CompletedDedupeReceipt | null = null
-    if (rec.isComplete && rec.messageKey) {
-      dedupeReceipt = completedDeduper.accept(rec)
-      if (!dedupeReceipt) return
-    }
+    if (rec.isComplete && rec.messageKey && completedDeduper.isDuplicate(rec)) return
 
     const logsDir = resolveTimelineDir(config)
     const logPath = timelineDailyLogPath(logsDir, ensureDateKey())
-    void defaultAppend(logPath, rec, config).catch(() => {
-      dedupeReceipt?.rollback()
-    })
+    void defaultAppend(logPath, rec, config)
+      .then(() => {
+        if (!disposed && rec.isComplete && rec.messageKey) completedDeduper.remember(rec)
+      })
+      .catch(() => {})
 
     memory.push(rec)
     const max = config.maxMemoryRows

@@ -50,18 +50,11 @@ export function completeRecordFingerprint(rec: LlmCallRecord): string {
   return JSON.stringify(content)
 }
 
-export type CompletedDedupeReceipt = {
-  /** Revert this accepted fingerprint if its async append fails (no-op if superseded). */
-  rollback: () => void
-}
-
 export type CompletedRecordDeduper = {
-  /**
-   * Track a completed record's content fingerprint in a fixed-capacity FIFO map.
-   * Returns `null` when an identical snapshot for `rec.messageKey` is already recorded;
-   * otherwise records it and returns a rollback receipt for write failures.
-   */
-  accept: (rec: LlmCallRecord) => CompletedDedupeReceipt | null
+  /** Return `true` if an identical snapshot for `rec.messageKey` is already recorded. */
+  isDuplicate: (rec: LlmCallRecord) => boolean
+  /** Record a successfully appended completed snapshot in a fixed-capacity FIFO map. */
+  remember: (rec: LlmCallRecord) => void
   clear: () => void
   readonly size: number
 }
@@ -69,24 +62,20 @@ export type CompletedRecordDeduper = {
 export function createCompletedRecordDeduper(maxEntries: number): CompletedRecordDeduper {
   const fingerprints = new Map<string, string>()
   return {
-    accept: (rec) => {
+    isDuplicate: (rec) => {
       const key = rec.messageKey
-      if (!key || maxEntries <= 0) return { rollback: () => {} }
+      if (!key || maxEntries <= 0) return false
+      return fingerprints.get(key) === completeRecordFingerprint(rec)
+    },
+    remember: (rec) => {
+      const key = rec.messageKey
+      if (!key || maxEntries <= 0) return
       const fp = completeRecordFingerprint(rec)
-      const prevFp = fingerprints.get(key)
-      if (prevFp === fp) return null
-      if (prevFp === undefined && fingerprints.size >= maxEntries) {
+      if (!fingerprints.has(key) && fingerprints.size >= maxEntries) {
         const oldest = fingerprints.keys().next().value
         if (oldest !== undefined) fingerprints.delete(oldest)
       }
       fingerprints.set(key, fp)
-      return {
-        rollback: () => {
-          if (fingerprints.get(key) !== fp) return
-          if (prevFp === undefined) fingerprints.delete(key)
-          else fingerprints.set(key, prevFp)
-        },
-      }
     },
     clear: () => fingerprints.clear(),
     get size() {
