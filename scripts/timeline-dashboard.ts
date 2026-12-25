@@ -28,6 +28,7 @@ import { loadPluginConfig } from "../src/load-config.ts"
 import { recomputeRecordCost } from "../src/dynamic-pricing/recompute.ts"
 import type { DynamicPricingConfig } from "../src/dynamic-pricing/types.ts"
 import type { PluginConfig } from "../src/plugin-config.ts"
+import { mergeRecordInto } from "../src/timeline/dedupe.ts"
 import type { LlmCallRecord } from "../src/timeline/types.ts"
 import type { ProviderInfo } from "../src/types.ts"
 import { parseJsonc } from "../src/jsonc.ts"
@@ -288,33 +289,6 @@ export function isValidRecord(v: unknown): v is LlmCallRecord {
 export function sortKey(r: LlmCallRecord): number {
   const ts = r.completedAt ?? r.created
   return new Date(ts).getTime() || 0
-}
-
-/** Merge one parsed record into `records`/`indexByKey` using the newest complete record per `messageKey`. */
-export function mergeRecordInto(
-  records: LlmCallRecord[],
-  indexByKey: Map<string, number>,
-  parsed: LlmCallRecord,
-): "inserted" | "updated" | "ignored" {
-  const key = typeof parsed.messageKey === "string" ? parsed.messageKey : ""
-  if (key) {
-    const prevIdx = indexByKey.get(key)
-    if (prevIdx !== undefined) {
-      // Same message logged repeatedly (mid-stream flushes with flushIncomplete): keep the
-      // newest by recordedAt — parsed, since the strings carry local offsets and paths sort
-      // oldest rotation backups last — but never let an incomplete one replace a complete one.
-      const prev = records[prevIdx]
-      if (prev.isComplete && !parsed.isComplete) return "ignored"
-      const at = Date.parse(typeof parsed.recordedAt === "string" ? parsed.recordedAt : "") || 0
-      const prevAt = Date.parse(typeof prev.recordedAt === "string" ? prev.recordedAt : "") || 0
-      if (at < prevAt) return "ignored"
-      records[prevIdx] = parsed
-      return "updated"
-    }
-    indexByKey.set(key, records.length)
-  }
-  records.push(parsed)
-  return "inserted"
 }
 
 export function parseRecordLines(

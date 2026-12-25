@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { CONFIG_PATH, XDG_CONFIG_PATH, loadPluginConfig } from "../../src/load-config.ts"
 import type { CostDisplayEmbed } from "../../src/format-cost.ts"
 import type { PluginConfig } from "../../src/plugin-config.ts"
+import { mergeRecordInto } from "../../src/timeline/dedupe.ts"
 import type { LlmCallRecord } from "../../src/timeline/types.ts"
 import type { ProviderInfo } from "../../src/types.ts"
 import {
@@ -11,7 +12,6 @@ import {
   isValidRecord,
   loadCostContext,
   loadOpencodeProviders,
-  mergeRecordInto,
   parseRecordLines,
   resolveInputPaths,
   sortKey,

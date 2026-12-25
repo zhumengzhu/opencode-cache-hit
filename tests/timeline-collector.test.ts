@@ -191,23 +191,24 @@ describe("createTimelineCollector (event-driven)", () => {
     expect(appended[0].rootSessionId).toBe("root1")
   })
 
-  test("does not deduplicate — event-driven contract", () => {
+  test("allows repeated incomplete flushes before completion when flushIncomplete is true", async () => {
     const appended: LlmCallRecord[] = []
     const c = collector({
-      config: { ...DEFAULT_TIMELINE, enabled: true },
+      config: { ...DEFAULT_TIMELINE, enabled: true, flushIncomplete: true },
       getRootSessionId: () => "r",
       getChildIds: () => [],
       append: async (_p, rec) => {
         appended.push(rec)
       },
     })
-    const m = msg({ id: "m1" })
-    c.handleMessage("r", m)
-    c.handleMessage("r", m)
-    c.handleMessage("r", m)
-    // Event-driven: no dedup. Each call writes independently.
-    // In practice, message.updated fires once per message, so this is safe.
+    const incomplete = msg({ id: "m1", time: { created: 1700000000000 } })
+    c.handleMessage("r", incomplete)
+    c.handleMessage("r", incomplete)
+    c.handleMessage("r", msg({ id: "m1" }))
+    await Promise.resolve()
+    c.handleMessage("r", msg({ id: "m1" }))
     expect(appended).toHaveLength(3)
+    expect(appended.map((r) => r.isComplete)).toEqual([false, false, true])
   })
 
   test("resetForRootChange clears memory but not write behavior", () => {
@@ -495,5 +496,227 @@ describe("createTimelineCollector (event-driven)", () => {
     expect(appended).toHaveLength(2)
     expect(appended[0].cost).toBeCloseTo(0.232851525, 10)
     expect(appended[1].cost).toBeCloseTo(0.75, 10)
+  })
+  test("skips duplicate completed handleMessage calls for the same messageKey even across root switches", async () => {
+    const appended: LlmCallRecord[] = []
+    let activeRoot = "root1"
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true },
+      getRootSessionId: () => activeRoot,
+      getChildIds: () => [],
+      append: async (_p, rec) => {
+        appended.push(rec)
+      },
+    })
+    const completedMsg = msg({ id: "dup1", cost: 0.1 })
+    c.handleMessage("root1", completedMsg)
+    await Promise.resolve()
+    c.handleMessage("root1", completedMsg)
+    expect(c.memoryRecords()).toHaveLength(1)
+
+    c.resetForRootChange()
+    activeRoot = "root2"
+    c.resetForRootChange()
+    activeRoot = "root1"
+    c.handleMessage("root1", completedMsg)
+
+    await new Promise((r) => setTimeout(r, 50))
+    expect(appended).toHaveLength(1)
+    expect(c.memoryRecords()).toHaveLength(0)
+  })
+
+  test("writes updated complete record when ttftMs arrives after initial completion", async () => {
+    const ttft = createFirstPartTimeTracker()
+    const appended: LlmCallRecord[] = []
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true },
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      firstPartTime: ttft,
+      append: async (_p, rec) => {
+        appended.push(rec)
+      },
+    })
+    const completedMsg = msg({ id: "late_ttft", time: { created: 1700000000000, completed: 1700000003000 } })
+    c.handleMessage("root1", completedMsg)
+    await Promise.resolve()
+    ttft.handlePart("late_ttft", "text", 1700000000500, "sdk")
+    c.handleMessage("root1", completedMsg)
+    await Promise.resolve()
+    // Identical repeat of the updated snapshot is skipped
+    c.handleMessage("root1", completedMsg)
+
+    await new Promise((r) => setTimeout(r, 50))
+    expect(appended).toHaveLength(2)
+    expect(appended[0].ttftMs).toBeUndefined()
+    expect(appended[1].ttftMs).toBe(500)
+    expect(appended[1].ttftSource).toBe("sdk")
+  })
+
+  test("writes updated complete record when tokens, cost, or finish change, and skips identical repeats", async () => {
+    const appended: LlmCallRecord[] = []
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true },
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      append: async (_p, rec) => {
+        appended.push(rec)
+      },
+    })
+    const initial = msg({
+      id: "corr1",
+      cost: 0,
+      tokens: { input: 1000, output: 0, cache: { read: 0, write: 0 } },
+    })
+    const corrected = msg({
+      id: "corr1",
+      cost: 0.25,
+      finish: "stop",
+      tokens: { input: 1000, output: 500, cache: { read: 9000, write: 0 } },
+    })
+    c.handleMessage("root1", initial)
+    await Promise.resolve()
+    c.handleMessage("root1", initial)
+    c.handleMessage("root1", corrected)
+    await Promise.resolve()
+    c.handleMessage("root1", corrected)
+
+    await new Promise((r) => setTimeout(r, 50))
+    expect(appended).toHaveLength(2)
+    expect(appended[0].output).toBe(0)
+    expect(appended[0].cost).toBe(0)
+    expect(appended[1].output).toBe(500)
+    expect(appended[1].cacheRead).toBe(9000)
+    expect(appended[1].cost).toBe(0.25)
+    expect(appended[1].finish).toBe("stop")
+    expect(appended[1].hitPercent).toBe(90)
+  })
+
+  test("does not record dedupe fingerprint when append fails so redelivery can succeed", async () => {
+    const appended: LlmCallRecord[] = []
+    let failNext = true
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true },
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      append: async (_p, rec) => {
+        if (failNext) {
+          failNext = false
+          throw new Error("disk full")
+        }
+        appended.push(rec)
+      },
+    })
+    const completedMsg = msg({ id: "retry_1", cost: 0.1 })
+    c.handleMessage("root1", completedMsg)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(appended).toHaveLength(0)
+
+    c.handleMessage("root1", completedMsg)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(appended).toHaveLength(1)
+  })
+
+  test("does not lose a record when an in-flight duplicate overlaps a failing append", async () => {
+    const appended: LlmCallRecord[] = []
+    const pending: Array<{ reject: (err: Error) => void; resolve: () => void; rec: LlmCallRecord }> = []
+    let attempt = 0
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true },
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      append: (_p, rec) => {
+        attempt += 1
+        return new Promise<void>((resolve, reject) => {
+          pending.push({
+            rec,
+            resolve: () => {
+              appended.push(rec)
+              resolve()
+            },
+            reject,
+          })
+        })
+      },
+    })
+    const completedMsg = msg({ id: "inflight_dup", cost: 0.1 })
+    c.handleMessage("root1", completedMsg)
+    c.handleMessage("root1", completedMsg)
+    expect(attempt).toBe(2)
+
+    pending[0].reject(new Error("disk full"))
+    pending[1].resolve()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(appended).toHaveLength(1)
+  })
+
+  test("does not suppress first snapshot after two distinct overlapping appends both fail", async () => {
+    const appended: LlmCallRecord[] = []
+    const pending: Array<{ reject: (err: Error) => void; resolve: () => void }> = []
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true },
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      append: (_p, rec) => {
+        return new Promise<void>((resolve, reject) => {
+          pending.push({
+            resolve: () => {
+              appended.push(rec)
+              resolve()
+            },
+            reject,
+          })
+        })
+      },
+    })
+    const first = msg({ id: "overlap_fail", cost: 0.1 })
+    const second = msg({ id: "overlap_fail", cost: 0.2 })
+    c.handleMessage("root1", first)
+    c.handleMessage("root1", second)
+
+    pending[0].reject(new Error("disk full 1"))
+    pending[1].reject(new Error("disk full 2"))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(appended).toHaveLength(0)
+
+    c.handleMessage("root1", first)
+    expect(pending).toHaveLength(3)
+    pending[2].resolve()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(appended).toHaveLength(1)
+    expect(appended[0].cost).toBe(0.1)
+  })
+
+  test("evicts oldest completed messageKeys FIFO after 4,096 entries and ignores calls after dispose", async () => {
+    const appended: LlmCallRecord[] = []
+    const c = collector({
+      config: { ...DEFAULT_TIMELINE, enabled: true, maxMemoryRows: 10 },
+      getRootSessionId: () => "root1",
+      getChildIds: () => [],
+      append: async (_p, rec) => {
+        appended.push(rec)
+      },
+    })
+    for (let i = 0; i < 4096; i++) {
+      c.handleMessage("root1", msg({ id: `k_${i}` }))
+    }
+    await Promise.resolve()
+    c.handleMessage("root1", msg({ id: "k_0" }))
+    expect(appended).toHaveLength(4096)
+
+    c.handleMessage("root1", msg({ id: "k_4096" }))
+    await Promise.resolve()
+    expect(appended).toHaveLength(4097)
+
+    c.handleMessage("root1", msg({ id: "k_1" }))
+    expect(appended).toHaveLength(4097)
+
+    c.handleMessage("root1", msg({ id: "k_0" }))
+    expect(appended).toHaveLength(4098)
+
+    c.dispose()
+    c.handleMessage("root1", msg({ id: "k_after_dispose" }))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(appended).toHaveLength(4098)
   })
 })
