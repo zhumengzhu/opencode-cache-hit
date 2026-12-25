@@ -140,13 +140,14 @@ export function createTimelineCollector(opts: {
       }
     }
 
-    if (rec.isComplete && rec.messageKey && completedDeduper.isDuplicate(rec)) return
+    const trackCompleted = Boolean(rec.isComplete && rec.messageKey)
+    if (trackCompleted && completedDeduper.isDuplicate(rec)) return
 
     const logsDir = resolveTimelineDir(config)
     const logPath = timelineDailyLogPath(logsDir, ensureDateKey())
     void defaultAppend(logPath, rec, config)
       .then(() => {
-        if (!disposed && rec.isComplete && rec.messageKey) completedDeduper.remember(rec)
+        if (!disposed && trackCompleted) completedDeduper.remember(rec)
       })
       .catch(() => {})
 

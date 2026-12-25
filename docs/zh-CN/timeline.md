@@ -248,7 +248,7 @@ export type LlmCallRecord = {
 1. 可选 `rotateMaxBytes`：写**前**若当日活跃文件 ≥ 阈值 → 链式 rename（见 § 轮转与清理）。
 2. `appendFile` 一行 JSON。
 3. 可选 `maxLinesPerFile`：写**后**读回活跃文件，只保留最后 N 行（**删行**，不生成 `.1`）。
-4. 事件驱动：`message` 事件 → `handleMessage()` → fire-and-forget `appendFile`。无轮询；单进程内 `handleMessage()` 用有界 FIFO Map（上限 4,096 条，`dispose()` 时清空，`resetForRootChange()` 保留）按已完成 `messageKey` 记录最近一次写入的内容指纹（不含 `recordedAt`）：内容完全相同的重复完成事件会被跳过，而携带新字段的完成更新（例如后到的 `ttftMs` 或修正后的 `tokens` / `cost` / `finish`）以及 `flushIncomplete: true` 的流式 flush 仍会追加写入。**读取端**（`timeline-dashboard.ts` 与 `plot-hit-rate.ts`，共用 `src/timeline/dedupe.ts` 的 `mergeRecordInto`）按 `messageKey` 折叠重复行，保留最新 `recordedAt` 的记录且不允许未完成行覆盖已完成行。
+4. 事件驱动：`message` 事件 → `handleMessage()` → fire-and-forget `appendFile`。无轮询；单进程内 `handleMessage()` 用有界 FIFO Map（上限 4,096 条，`dispose()` 时清空，`resetForRootChange()` 保留）按已完成 `messageKey` 记录最近一次写入的内容指纹（不含 `recordedAt`）：写入成功后的内容完全相同的重复完成事件会被跳过，而前一次写入尚未完成时的并发重复事件、携带新字段的完成更新（例如后到的 `ttftMs` 或修正后的 `tokens` / `cost` / `finish`）以及 `flushIncomplete: true` 的流式 flush 仍可能追加写入。**读取端**（`timeline-dashboard.ts` 与 `plot-hit-rate.ts`，共用 `src/timeline/dedupe.ts` 的 `mergeRecordInto`）按 `messageKey` 折叠重复行，保留最新 `recordedAt` 的记录且不允许未完成行覆盖已完成行。
 
 ## 轮转与清理
 

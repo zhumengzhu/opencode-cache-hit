@@ -680,7 +680,8 @@ describe("createTimelineCollector (event-driven)", () => {
     expect(appended).toHaveLength(0)
 
     c.handleMessage("root1", first)
-    pending[2]?.resolve()
+    expect(pending).toHaveLength(3)
+    pending[2].resolve()
     await new Promise((r) => setTimeout(r, 20))
     expect(appended).toHaveLength(1)
     expect(appended[0].cost).toBe(0.1)
