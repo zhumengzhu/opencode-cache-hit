@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
-import { expandPattern, loadRecords, injectDynamicCosts, loadOpencodeProviders } from "../scripts/timeline-dashboard.ts"
+import { expandPattern, genHTML, isValidRecord, loadRecords, injectDynamicCosts, loadOpencodeProviders } from "../scripts/timeline-dashboard.ts"
 import { DEFAULT_SCHEDULE } from "../src/dynamic-pricing/types.ts"
 
 const dirs: string[] = []
@@ -190,5 +190,32 @@ describe("injectDynamicCosts & loadOpencodeProviders", () => {
     expect(providers[0].id).toBe("gateway-custom")
     expect(providers[0].models["gemini-4-hydrogen-xhigh"].cost.input).toBe(1.5)
     expect(providers[0].models["gemini-4-hydrogen-xhigh"].cost.cache.read).toBe(0.075)
+  })
+})
+
+describe("contextTokens in timeline dashboard", () => {
+  test("isValidRecord validates optional positive finite contextTokens", () => {
+    expect(isValidRecord(JSON.parse(rec()))).toBe(true)
+    expect(isValidRecord(JSON.parse(rec({ contextTokens: 89_672 })))).toBe(true)
+    expect(isValidRecord(JSON.parse(rec({ contextTokens: 0 })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ contextTokens: -1 })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ contextTokens: "89672" })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ contextTokens: null })))).toBe(false)
+    expect(isValidRecord({ ...JSON.parse(rec()), contextTokens: Number.NaN })).toBe(false)
+    expect(isValidRecord({ ...JSON.parse(rec()), contextTokens: Number.POSITIVE_INFINITY })).toBe(false)
+  })
+
+  test("EXPAND_FIELDS includes contextTokens in generated dashboard HTML", () => {
+    const html = genHTML([], {
+      currency: "USD",
+      costUnit: "USD",
+      rate: 1,
+      symbol: "$",
+      decimals: 3,
+      minDisplay: 0.01,
+      chartLabel: "Cost ($)",
+      costNote: "",
+    })
+    expect(html).toContain('"cacheWrite","contextTokens","cost"')
   })
 })

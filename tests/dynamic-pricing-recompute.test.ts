@@ -106,6 +106,55 @@ describe("recomputeSubAgentCost", () => {
     const cost = recomputeSubAgentCost(sub, PROVIDERS, RULES)
     expect(cost).toBeCloseTo(0.01, 10)
   })
+  test("prefers sub.contextTokens over cumulative input + cacheRead for >200k tiering", () => {
+    const rules = {
+      ...RULES,
+      providers: {
+        openai: { models: { "gpt-5.6": { contextThreshold: 200_000 } } },
+      },
+    }
+    const sub = {
+      id: "s-tiered",
+      model: "gpt-5.6",
+      providerID: "openai",
+      cost: 0,
+      input: 100_000,
+      output: 10_000,
+      reasoning: 0,
+      cacheRead: 250_000,
+      cacheWrite: 0,
+      contextTokens: 90_000,
+      created: bjt(2026, 8, 10, 10, 0),
+    }
+    const cost = recomputeSubAgentCost(sub, PROVIDERS, rules)
+    // Base tier (1.0 input, 3.0 output, 0.1 cacheRead), NOT over-200k tier (2.0 / 5.0 / 0.2).
+    const expectedBase = (100_000 * 1.0 + 10_000 * 3.0 + 250_000 * 0.1) / 1_000_000
+    expect(cost).toBeCloseTo(expectedBase, 10)
+  })
+  test("includes cacheWrite when crossing the 200k context threshold", () => {
+    const rules = {
+      ...RULES,
+      providers: {
+        openai: { models: { "gpt-5.6": { contextThreshold: 200_000 } } },
+      },
+    }
+    const sub = {
+      id: "s-write-tier",
+      model: "gpt-5.6",
+      providerID: "openai",
+      cost: 0,
+      input: 150_000,
+      output: 1_000,
+      reasoning: 0,
+      cacheRead: 40_000,
+      cacheWrite: 20_000,
+      created: bjt(2026, 8, 10, 10, 0),
+    }
+    const cost = recomputeSubAgentCost(sub, PROVIDERS, rules)
+    // 150k + 40k + 20k = 210k > 200k -> over tier (2.0 / 5.0 / 0.2 / 0).
+    const expectedOver = (150_000 * 2.0 + 1_000 * 5.0 + 40_000 * 0.2) / 1_000_000
+    expect(cost).toBeCloseTo(expectedOver, 10)
+  })
 })
 
 describe("recomputeRecordCost", () => {
@@ -130,6 +179,31 @@ describe("recomputeRecordCost", () => {
       rules,
     )
     const expected = (300_000 * 2.0 + 1_000 * 5.0) / 1_000_000
+    expect(r).toBeCloseTo(expected, 10)
+  })
+  test("prefers single-step contextTokens over cumulative input+cacheRead for >200k tier selection", () => {
+    const rules = {
+      ...RULES,
+      providers: {
+        openai: { models: { "gpt-5.6": { contextThreshold: 200_000 } } },
+      },
+    }
+    const r = recomputeRecordCost(
+      {
+        modelId: "gpt-5.6",
+        providerId: "openai",
+        created: "2026-08-10T10:00:00+08:00",
+        input: 75_000,
+        output: 1_000,
+        cacheRead: 300_000,
+        cacheWrite: 0,
+        contextTokens: 89_672,
+      },
+      PROVIDERS,
+      rules,
+    )
+    // Base tier (input 1.0, output 3.0, cache.read 0.1) instead of >200k tier (2.0, 5.0, 0.2).
+    const expected = (75_000 * 1.0 + 1_000 * 3.0 + 300_000 * 0.1) / 1_000_000
     expect(r).toBeCloseTo(expected, 10)
   })
   test("matches provider by modelId when providerId absent", () => {

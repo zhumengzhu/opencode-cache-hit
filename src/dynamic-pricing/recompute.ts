@@ -1,12 +1,15 @@
 import type { ProviderInfo, SubAgentSummary } from "../types.ts"
+import { resolveContextTokens } from "../context-tokens.ts"
 import { billingCost } from "./context.ts"
 import { resolveModelCost } from "./lookup.ts"
 import type { DynamicPricingConfig } from "./types.ts"
 
 /**
- * Sub-agent cost recompute: aggregate tokens + session creation time (`sub.created`)
- * as a per-message approximation. No created or unpriced model → null (caller falls
- * back to msg.cost rather than guessing a level).
+ * Sub-agent cost recompute: aggregate billing tokens + session creation time
+ * (`sub.created`) for time-of-day pricing, using `sub.contextTokens` (falling
+ * back to `input + cacheRead + cacheWrite`) for context-tier selection. No
+ * created or unpriced model → null (caller falls back to msg.cost rather than
+ * guessing a level).
  */
 export function recomputeSubAgentCost(
   sub: SubAgentSummary,
@@ -23,7 +26,7 @@ export function recomputeSubAgentCost(
   if (input + output + reasoning + cacheRead + cacheWrite === 0) return null
   const resolved = resolveModelCost(providers, sub.providerID, sub.model, {
     now: sub.created,
-    contextTokens: input + cacheRead,
+    contextTokens: resolveContextTokens(input, cacheRead, cacheWrite, sub.contextTokens),
     rules,
   })
   if (!resolved) return null
@@ -46,6 +49,7 @@ export function recomputeRecordCost(
     reasoning?: number
     cacheRead?: number
     cacheWrite?: number
+    contextTokens?: number
   },
   providers: ReadonlyArray<ProviderInfo>,
   rules: DynamicPricingConfig | undefined,
@@ -60,11 +64,12 @@ export function recomputeRecordCost(
   const cacheRead = record.cacheRead ?? 0
   const cacheWrite = record.cacheWrite ?? 0
   if (input + output + reasoning + cacheRead + cacheWrite === 0) return null
+  const contextTokens = resolveContextTokens(input, cacheRead, cacheWrite, record.contextTokens)
 
   const byId = record.providerId
     ? resolveModelCost(providers, record.providerId, modelId, {
         now: created,
-        contextTokens: input + cacheRead,
+        contextTokens,
         rules,
       })
     : null
@@ -75,7 +80,7 @@ export function recomputeRecordCost(
         if (!p.models[modelId]) continue
         const r = resolveModelCost(providers, p.id, modelId, {
           now: created,
-          contextTokens: input + cacheRead,
+          contextTokens,
           rules,
         })
         if (r) return r

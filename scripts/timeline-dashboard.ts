@@ -24,6 +24,7 @@ import {
   normalizeCostDisplayEmbed,
   type CostDisplayEmbed,
 } from "../src/format-cost.ts"
+import { validContextTokens } from "../src/context-tokens.ts"
 import { loadPluginConfig } from "../src/load-config.ts"
 import { recomputeRecordCost } from "../src/dynamic-pricing/recompute.ts"
 import type { DynamicPricingConfig } from "../src/dynamic-pricing/types.ts"
@@ -280,6 +281,9 @@ export function isValidRecord(v: unknown): v is LlmCallRecord {
     if (typeof r[k] !== "number" || !Number.isFinite(r[k])) return false
   }
   if (r.hitPercent != null && (typeof r.hitPercent !== "number" || !Number.isFinite(r.hitPercent))) {
+    return false
+  }
+  if (r.contextTokens !== undefined && validContextTokens(r.contextTokens) === undefined) {
     return false
   }
   return true
@@ -585,7 +589,7 @@ var RAW_DATA = TMPL_DATA
 var LIVE_MODE = TMPL_LIVE_MODE
 var INITIAL_ETAG = TMPL_INITIAL_ETAG
 var INITIAL_CURSOR = TMPL_INITIAL_CURSOR
-var EXPAND_FIELDS = ["schema","producer","recordedAt","sessionId","rootSessionId","scope","messageKey","modelId","created","completedAt","durationMs","isComplete","input","output","reasoning","cacheRead","cacheWrite","cost","hitPercent","skippedForHit","skippedForMetrics","ttftMs","ttftSource","tps","tpot","itlP50","itlP90","itlCount","finish","toolDurations"]
+var EXPAND_FIELDS = ["schema","producer","recordedAt","sessionId","rootSessionId","scope","messageKey","modelId","created","completedAt","durationMs","isComplete","input","output","reasoning","cacheRead","cacheWrite","contextTokens","cost","hitPercent","skippedForHit","skippedForMetrics","ttftMs","ttftSource","tps","tpot","itlP50","itlP90","itlCount","finish","toolDurations"]
 
 function fmtTtft(ms) { if (ms == null) return "-"; return ms < 1000 ? ms + "ms" : (ms / 1000).toFixed(1) + "s" }
 function fmtTps(v) { if (v == null) return "-"; return Math.round(v) + " tok/s" }

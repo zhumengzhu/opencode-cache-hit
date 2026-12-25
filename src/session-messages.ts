@@ -1,4 +1,5 @@
 import type { AssistantMessage, TuiApi } from "./types.ts"
+import { validContextTokens } from "./context-tokens.ts"
 import {
   isInteractiveAssistantMessage,
   messageHasNonInputUsage,
@@ -64,6 +65,21 @@ function messageUsageTier(msg: AssistantMessage): 0 | 1 | 2 {
   return messageUsesUsage(msg) ? 1 : 0
 }
 
+function messageHasContextTokens(msg: AssistantMessage): boolean {
+  return validContextTokens(msg.contextTokens) !== undefined
+}
+
+function messageIsStickyWorthy(msg: AssistantMessage): boolean {
+  return messageUsesUsage(msg) || messageHasContextTokens(msg)
+}
+
+/** Compare usage evidence tier first, then valid explicit `contextTokens`. */
+function compareMessageEvidence(a: AssistantMessage, b: AssistantMessage): number {
+  const tierDiff = messageUsageTier(a) - messageUsageTier(b)
+  if (tierDiff !== 0) return tierDiff
+  return Number(messageHasContextTokens(a)) - Number(messageHasContextTokens(b))
+}
+
 function messageIdentity(msg: AssistantMessage): string {
   const id = msg.id ?? msg.messageID
   if (id) return id
@@ -74,9 +90,8 @@ function chooseLiveMessage(
   current: AssistantMessage,
   candidate: AssistantMessage,
 ): AssistantMessage {
-  const currentTier = messageUsageTier(current)
-  const candidateTier = messageUsageTier(candidate)
-  if (currentTier !== candidateTier) return candidateTier > currentTier ? candidate : current
+  const evidenceDiff = compareMessageEvidence(candidate, current)
+  if (evidenceDiff !== 0) return evidenceDiff > 0 ? candidate : current
   if (messageTimestamp(candidate) < messageTimestamp(current)) return current
   // Live events arrive in order; equal timestamps mean the latest event wins.
   return candidate
@@ -86,9 +101,8 @@ function chooseSnapshotMessage(
   loaded: AssistantMessage,
   cached: AssistantMessage,
 ): AssistantMessage {
-  const loadedTier = messageUsageTier(loaded)
-  const cachedTier = messageUsageTier(cached)
-  if (loadedTier !== cachedTier) return cachedTier > loadedTier ? cached : loaded
+  const evidenceDiff = compareMessageEvidence(cached, loaded)
+  if (evidenceDiff !== 0) return evidenceDiff > 0 ? cached : loaded
   const loadedTime = messageTimestamp(loaded)
   const cachedTime = messageTimestamp(cached)
   if (loadedTime !== cachedTime) return loadedTime > cachedTime ? loaded : cached
@@ -177,8 +191,9 @@ export function previewStickyHistory(
   for (const row of mirror) {
     if (row.role !== "assistant" || !isInteractiveAssistantMessage(row)) continue
     // Weak input-only/zero-usage rows stay in the preview, but only mature rows
-    // become sticky. A direct snapshot decides whether weak server rows are real.
-    if (!messageHasNonInputUsage(row)) continue
+    // (or rows carrying valid contextTokens) become sticky. A direct snapshot
+    // decides whether weak server rows are real.
+    if (!messageHasNonInputUsage(row) && !messageHasContextTokens(row)) continue
     const key = messageIdentity(row)
     if (session.removed.has(key)) continue
     const entry = session.entries.get(key)
@@ -248,7 +263,7 @@ export function reconcileStickyHistory(
     if (loadedRow) {
       const chosen = chooseSnapshotMessage(loadedRow, entry.message)
       output.set(key, chosen)
-      if (chosen.role === "assistant" && isInteractiveAssistantMessage(chosen) && messageUsesUsage(chosen)) {
+      if (chosen.role === "assistant" && isInteractiveAssistantMessage(chosen) && messageIsStickyWorthy(chosen)) {
         session.entries.set(key, { message: chosen, pending: false })
       } else {
         session.entries.delete(key)
@@ -262,7 +277,7 @@ export function reconcileStickyHistory(
 
   for (const row of accepted) {
     if (row.role !== "assistant" || !isInteractiveAssistantMessage(row)) continue
-    if (!messageUsesUsage(row)) continue
+    if (!messageIsStickyWorthy(row)) continue
     const key = messageIdentity(row)
     if (!session.entries.has(key)) session.entries.set(key, { message: row, pending: false })
   }

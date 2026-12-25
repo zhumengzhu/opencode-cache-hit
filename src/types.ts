@@ -45,6 +45,8 @@ export type SubAgentSummary = {
   reasoning: number
   cacheRead: number
   cacheWrite: number
+  /** Single-step context window occupancy from the child session's latest turn (used for >200k tier pricing). */
+  contextTokens?: number
   speed?: number
   /** Session creation time (ms), from session.list — enables time-of-day pricing recompute. */
   created?: number
@@ -73,6 +75,8 @@ export type AssistantMessage = {
     reasoning?: number
     cache?: { read?: number; write?: number }
   }
+  /** Single-step context window occupancy when `tokens` carries multi-step ACP turn billing (`native.acp.turnTokens`). */
+  contextTokens?: number
 }
 
 export type ModelCost = {
