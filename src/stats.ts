@@ -1,4 +1,5 @@
 import type { AssistantMessage, SessionObject, SessionSnapshot, SubAgentSummary } from "./types.ts"
+import { resolveContextTokens, validContextTokens } from "./context-tokens.ts"
 
 export function mainSessionHasStats(main: SessionSnapshot): boolean {
   return (
@@ -63,8 +64,12 @@ const ADDITIVE_SESSION_FIELDS = ["input", "output", "reasoning", "cacheRead", "c
  *   mixing fields from two snapshots. An incomplete history can still provide
  *   that proof; a subset that does not exceed the base never displaces it.
  * - Assumes host `session.get().tokens` is billing-shaped (not context-only
- *   occupancy): ACP bridges accumulate `PromptResponse.usage` into
- *   `session.usage.updated` and skip zero-usage interrupted turns.
+ *   occupancy). This holds for prompt-dialect / dual-reporting ACP bridges,
+ *   which accumulate `PromptResponse.usage` into `session.usage.updated` and
+ *   skip zero-usage interrupted turns. In context / `usage_update` dialect
+ *   (before any `PromptResponse.usage` arrives), `session.usage.updated` emits
+ *   a single-step context snapshot instead; when message totals exceed it on
+ *   any additive field (e.g. `output`/`cacheRead`), message totals still win.
  */
 export function reconcileMainSessionSnapshot(
   base: SessionSnapshot,
@@ -84,6 +89,7 @@ export function toSubAgentSummary(
   created?: number,
   contextTokens?: number,
 ): SubAgentSummary {
+  const validCtx = validContextTokens(contextTokens)
   return {
     id,
     model: snap.model,
@@ -94,7 +100,7 @@ export function toSubAgentSummary(
     reasoning: snap.reasoning,
     cacheRead: snap.cacheRead,
     cacheWrite: snap.cacheWrite,
-    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(validCtx !== undefined ? { contextTokens: validCtx } : {}),
     speed,
     created,
   }
@@ -234,6 +240,42 @@ export function compareAssistantMessages(a: AssistantMessage, b: AssistantMessag
   const bCreated = b.time?.created ?? -Infinity
   if (aCreated !== bCreated) return aCreated - bCreated
   return (a.id ?? a.messageID ?? "").localeCompare(b.id ?? b.messageID ?? "")
+}
+
+/**
+ * Single-step context window occupancy for one assistant message: prefers a
+ * valid positive explicit `contextTokens` over `input + cache.read + cache.write`.
+ * Explicit `0`, negative, and non-finite values are rejected and do not override
+ * the fallback.
+ */
+export function contextOccupancy(msg: AssistantMessage): number | undefined {
+  return resolveContextTokens(
+    msg.tokens?.input,
+    msg.tokens?.cache?.read,
+    msg.tokens?.cache?.write,
+    msg.contextTokens,
+  )
+}
+
+/**
+ * Single-step context window occupancy of the chronologically latest interactive
+ * assistant turn, preferring valid positive explicit `contextTokens` (including
+ * zero-billing interrupted ACP turns) over `input + cache.read + cache.write`,
+ * falling back to `fallback` when no turn has positive context.
+ */
+export function latestContextTokens(messages: readonly AssistantMessage[], fallback: number): number {
+  let latestMsg: AssistantMessage | undefined
+  let latestCtx = fallback
+  for (const msg of messages) {
+    if (!msg || msg.role !== "assistant" || !isInteractiveAssistantMessage(msg)) continue
+    const ctx = contextOccupancy(msg)
+    if (ctx === undefined) continue
+    if (!latestMsg || compareAssistantMessages(latestMsg, msg) <= 0) {
+      latestMsg = msg
+      latestCtx = ctx
+    }
+  }
+  return latestCtx
 }
 
 /** Single assistant turn hit % (0–100), or null if skipped / no denominator. */

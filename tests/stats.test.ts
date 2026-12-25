@@ -12,6 +12,8 @@ import {
   aggregateSubAgents,
   withModelFallback,
   reconcileMainSessionSnapshot,
+  contextOccupancy,
+  latestContextTokens,
 } from "../src/stats.ts"
 import type { SubAgentSummary } from "../src/types.ts"
 
@@ -121,6 +123,176 @@ describe("reconcileMainSessionSnapshot", () => {
 
   test("uses message totals when session.get has no stats yet", () => {
     expect(reconcileMainSessionSnapshot(emptySessionSnapshot(), messageTotals)).toBe(messageTotals)
+  })
+
+  test("prefers billing-shaped message totals over a context-only session base with lower output/cache", () => {
+    const contextBase = {
+      ...emptySessionSnapshot(),
+      input: 337_161,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cost: 0,
+    }
+    const billingMessages = {
+      ...emptySessionSnapshot(),
+      input: 75_000,
+      output: 4_200,
+      reasoning: 1_100,
+      cacheRead: 1_400_000,
+      cacheWrite: 0,
+      cost: 0.24,
+    }
+    expect(reconcileMainSessionSnapshot(contextBase, billingMessages)).toBe(billingMessages)
+  })
+})
+
+describe("contextOccupancy and latestContextTokens", () => {
+  test("contextOccupancy includes cache.write and rejects invalid explicit/raw values", () => {
+    expect(
+      contextOccupancy({
+        role: "assistant",
+        tokens: { input: 150_000, cache: { read: 40_000, write: 20_000 } },
+      }),
+    ).toBe(210_000)
+    expect(
+      contextOccupancy({
+        role: "assistant",
+        tokens: { input: 150_000, cache: { read: 40_000, write: 20_000 } },
+        contextTokens: 0,
+      }),
+    ).toBe(210_000)
+    expect(
+      contextOccupancy({
+        role: "assistant",
+        tokens: { input: 150_000, cache: { read: 40_000, write: 20_000 } },
+        contextTokens: -5,
+      }),
+    ).toBe(210_000)
+    expect(
+      contextOccupancy({
+        role: "assistant",
+        tokens: { input: -1, cache: { read: 40_000, write: 0 } },
+      }),
+    ).toBeUndefined()
+    expect(
+      contextOccupancy({
+        role: "assistant",
+        tokens: { input: 100, cache: { read: Number.NaN, write: 0 } },
+      }),
+    ).toBeUndefined()
+  })
+
+  test("prefers explicit contextTokens on the latest ACP multi-step turn", () => {
+    const result = latestContextTokens(
+      [
+        {
+          role: "assistant",
+          tokens: { input: 5_000, output: 100, cache: { read: 80_000, write: 0 } },
+        },
+        {
+          role: "assistant",
+          tokens: { input: 100_000, output: 2_000, cache: { read: 250_000, write: 0 } },
+          contextTokens: 90_000,
+        },
+      ],
+      999_999,
+    )
+    expect(result).toBe(90_000)
+  })
+
+  test("falls back to input + cache.read + cache.write on non-ACP turns", () => {
+    const result = latestContextTokens(
+      [
+        {
+          role: "assistant",
+          tokens: { input: 12_000, output: 500, cache: { read: 48_000, write: 1_000 } },
+        },
+      ],
+      999_999,
+    )
+    expect(result).toBe(61_000)
+  })
+
+  test("skips user, compaction/summary, and zero-usage messages", () => {
+    const result = latestContextTokens(
+      [
+        {
+          role: "assistant",
+          tokens: { input: 10_000, output: 200, cache: { read: 40_000, write: 0 } },
+        },
+        {
+          role: "assistant",
+          summary: true,
+          tokens: { input: 200_000, output: 100, cache: { read: 50_000, write: 0 } },
+        },
+        {
+          role: "assistant",
+          tokens: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+        },
+        { role: "user" },
+      ],
+      999_999,
+    )
+    expect(result).toBe(50_000)
+  })
+
+  test("returns contextTokens on zero-billing interrupted ACP turns", () => {
+    const result = latestContextTokens(
+      [
+        {
+          role: "assistant",
+          tokens: { input: 50_000, output: 100, cache: { read: 0, write: 0 } },
+        },
+        {
+          role: "assistant",
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          cost: 0,
+          contextTokens: 337_161,
+        },
+      ],
+      999_999,
+    )
+    expect(result).toBe(337_161)
+  })
+
+  test("picks the chronologically latest turn even when messages are out of order", () => {
+    const result = latestContextTokens(
+      [
+        {
+          id: "m_newer",
+          role: "assistant",
+          time: { created: 2_000, completed: 2_500 },
+          tokens: { input: 100_000, output: 500, cache: { read: 200_000, write: 0 } },
+          contextTokens: 90_000,
+        },
+        {
+          id: "m_older",
+          role: "assistant",
+          time: { created: 1_000, completed: 1_500 },
+          tokens: { input: 250_000, output: 500, cache: { read: 0, write: 0 } },
+        },
+      ],
+      999_999,
+    )
+    expect(result).toBe(90_000)
+  })
+
+  test("returns fallback when no message has positive context occupancy or explicit contextTokens is 0", () => {
+    expect(latestContextTokens([], 42_000)).toBe(42_000)
+    expect(
+      latestContextTokens(
+        [{ role: "assistant", tokens: { input: 0, output: 10, cache: { read: 0, write: 0 } } }],
+        42_000,
+      ),
+    ).toBe(42_000)
+    expect(
+      latestContextTokens(
+        [{ role: "assistant", tokens: { input: 0, output: 0, cache: { read: 0, write: 0 } }, contextTokens: 0 }],
+        42_000,
+      ),
+    ).toBe(42_000)
   })
 })
 

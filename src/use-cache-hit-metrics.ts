@@ -17,12 +17,13 @@ import {
   cacheHitRatio,
   computePerCallHitTrend,
   isInteractiveAssistantMessage,
+  latestContextTokens,
   mainSessionHasStats,
   reconcileMainSessionSnapshot,
   shortModelName,
 } from "./stats.ts"
 import { activeLineageKey, aggregateLineages, recentLineages } from "./lineage-stats.ts"
-import { computePricing, computeSessionPricing, computeSubsSaved, latestContextTokens, type PricingInfo } from "./pricing.ts"
+import { computePricing, computeSessionPricing, computeSubsSaved, type PricingInfo } from "./pricing.ts"
 import { recomputeSubAgentCost } from "./dynamic-pricing/recompute.ts"
 import { nextBoundaryMs } from "./dynamic-pricing/schedule.ts"
 import {
@@ -112,7 +113,7 @@ export function useCacheHitMetrics(props: {
   scheduleBoundary()
 
   const currentContextTokens = createMemo<number>(() =>
-    latestContextTokens(metricInput(), main().input + main().cacheRead),
+    latestContextTokens(metricInput(), main().input + main().cacheRead + main().cacheWrite),
   )
 
   const pricing = createMemo<PricingInfo>(() =>
@@ -126,7 +127,7 @@ export function useCacheHitMetrics(props: {
     computeSessionPricing(metricInput(), props.providers(), dynamicRules()),
   )
 
-  // Sub-agent cache savings: level by current time-of-day + each child's single-step context (`sub.contextTokens ?? sub.input + sub.cacheRead`).
+  // Sub-agent cache savings: level by current time-of-day + each child's single-step context (`sub.contextTokens ?? sub.input + sub.cacheRead + sub.cacheWrite`).
   const subsSaved = createMemo(() =>
     computeSubsSaved(subs(), props.providers(), {
       now: now(),

@@ -131,6 +131,30 @@ describe("recomputeSubAgentCost", () => {
     const expectedBase = (100_000 * 1.0 + 10_000 * 3.0 + 250_000 * 0.1) / 1_000_000
     expect(cost).toBeCloseTo(expectedBase, 10)
   })
+  test("includes cacheWrite when crossing the 200k context threshold", () => {
+    const rules = {
+      ...RULES,
+      providers: {
+        openai: { models: { "gpt-5.6": { contextThreshold: 200_000 } } },
+      },
+    }
+    const sub = {
+      id: "s-write-tier",
+      model: "gpt-5.6",
+      providerID: "openai",
+      cost: 0,
+      input: 150_000,
+      output: 1_000,
+      reasoning: 0,
+      cacheRead: 40_000,
+      cacheWrite: 20_000,
+      created: bjt(2026, 8, 10, 10, 0),
+    }
+    const cost = recomputeSubAgentCost(sub, PROVIDERS, rules)
+    // 150k + 40k + 20k = 210k > 200k -> over tier (2.0 / 5.0 / 0.2 / 0).
+    const expectedOver = (150_000 * 2.0 + 1_000 * 5.0 + 40_000 * 0.2) / 1_000_000
+    expect(cost).toBeCloseTo(expectedOver, 10)
+  })
 })
 
 describe("recomputeRecordCost", () => {

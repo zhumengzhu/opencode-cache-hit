@@ -264,7 +264,7 @@ Model rates are normally static per-million USD from OpenCode's provider registr
 
 Without config, the plugin already:
 
-- Reads the model's context tier from `state.provider` (runtime `tiers` / `experimentalOver200K`, normalized internally) and shows the right tier based on single-step context occupancy (`contextTokens` for multi-step ACP turns, otherwise latest turn `input + cache read`) vs the threshold.
+- Reads the model's context tier from `state.provider` (runtime `tiers` / `experimentalOver200K`, normalized internally) and shows the right tier based on single-step context occupancy (positive `contextTokens` for multi-step ACP turns, otherwise latest turn `input + cache.read + cache.write`) vs the threshold.
 - Applies a built-in DeepSeek off-peak 0.5× multiplier when the schedule below matches (weekdays only for peak, weekends fall to the off-peak fallback).
 
 ```json

@@ -4,7 +4,6 @@ import {
   computePricing,
   computeSubsSaved,
   computeSessionPricing,
-  latestContextTokens,
   resolveShownSessionCost,
   EMPTY_PRICING,
   EMPTY_SESSION_PRICING,
@@ -172,112 +171,38 @@ describe("computeSubsSaved", () => {
     // Base tier savings: 250_000 * (1.0 - 0.1) / 1M = 0.225 (over tier would be 0.45).
     expect(computeSubsSaved(subs, providers)).toBeCloseTo(0.225, 10)
   })
-})
 
-describe("latestContextTokens", () => {
-  test("prefers explicit contextTokens on the latest ACP multi-step turn", () => {
-    const result = latestContextTokens(
-      [
-        {
-          role: "assistant",
-          tokens: { input: 5_000, output: 100, cache: { read: 80_000, write: 0 } },
+  test("includes sub.cacheWrite when crossing the 200k context threshold", () => {
+    const providers: ProviderInfo[] = [
+      {
+        id: "openai",
+        models: {
+          "gpt-5.6": {
+            cost: {
+              input: 1.0,
+              output: 3.0,
+              cache: { read: 0.1, write: 0 },
+              context_over_200k: { input: 2.0, output: 6.0, cache: { read: 0.2, write: 0 } },
+            },
+          },
         },
-        {
-          role: "assistant",
-          tokens: { input: 100_000, output: 2_000, cache: { read: 250_000, write: 0 } },
-          contextTokens: 90_000,
-        },
-      ],
-      999_999,
-    )
-    expect(result).toBe(90_000)
-  })
-
-  test("falls back to input + cache.read on non-ACP turns", () => {
-    const result = latestContextTokens(
-      [
-        {
-          role: "assistant",
-          tokens: { input: 12_000, output: 500, cache: { read: 48_000, write: 1_000 } },
-        },
-      ],
-      999_999,
-    )
-    expect(result).toBe(60_000)
-  })
-
-  test("skips user, compaction/summary, and zero-usage messages", () => {
-    const result = latestContextTokens(
-      [
-        {
-          role: "assistant",
-          tokens: { input: 10_000, output: 200, cache: { read: 40_000, write: 0 } },
-        },
-        {
-          role: "assistant",
-          summary: true,
-          tokens: { input: 200_000, output: 100, cache: { read: 50_000, write: 0 } },
-        },
-        {
-          role: "assistant",
-          tokens: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-        },
-        { role: "user" },
-      ],
-      999_999,
-    )
-    expect(result).toBe(50_000)
-  })
-
-  test("returns contextTokens on zero-billing interrupted ACP turns", () => {
-    const result = latestContextTokens(
-      [
-        {
-          role: "assistant",
-          tokens: { input: 50_000, output: 100, cache: { read: 0, write: 0 } },
-        },
-        {
-          role: "assistant",
-          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-          cost: 0,
-          contextTokens: 337_161,
-        },
-      ],
-      999_999,
-    )
-    expect(result).toBe(337_161)
-  })
-
-  test("picks the chronologically latest turn even when messages are out of order", () => {
-    const result = latestContextTokens(
-      [
-        {
-          id: "m_newer",
-          role: "assistant",
-          time: { created: 2_000, completed: 2_500 },
-          tokens: { input: 100_000, output: 500, cache: { read: 200_000, write: 0 } },
-          contextTokens: 90_000,
-        },
-        {
-          id: "m_older",
-          role: "assistant",
-          time: { created: 1_000, completed: 1_500 },
-          tokens: { input: 250_000, output: 500, cache: { read: 0, write: 0 } },
-        },
-      ],
-      999_999,
-    )
-    expect(result).toBe(90_000)
-  })
-
-  test("returns fallback when no message has positive context occupancy", () => {
-    expect(latestContextTokens([], 42_000)).toBe(42_000)
-    expect(
-      latestContextTokens(
-        [{ role: "assistant", tokens: { input: 0, output: 10, cache: { read: 0, write: 0 } } }],
-        42_000,
-      ),
-    ).toBe(42_000)
+      },
+    ]
+    const subs: SubAgentSummary[] = [
+      {
+        id: "s-write-tier",
+        model: "gpt-5.6",
+        providerID: "openai",
+        cost: 0,
+        input: 150_000,
+        output: 1_000,
+        reasoning: 0,
+        cacheRead: 40_000,
+        cacheWrite: 20_000,
+      },
+    ]
+    // 150k + 40k + 20k = 210k > 200k -> over tier savings: 40_000 * (2.0 - 0.2) / 1M = 0.072.
+    expect(computeSubsSaved(subs, providers)).toBeCloseTo(0.072, 10)
   })
 })
 
@@ -403,6 +328,47 @@ describe("computeSessionPricing", () => {
     // Base tier: (75k * 1.0 + 5k * 5.0 + 1.4M * 0.1) / 1M = 0.075 + 0.025 + 0.14 = 0.24
     // Over-200k tier would be 0.48.
     expect(result.cost).toBeCloseTo(0.24, 6)
+  })
+
+  test("includes cache.write when crossing the 200k context threshold", () => {
+    const providers = [
+      {
+        id: "openai",
+        models: {
+          "gpt-5.6": {
+            cost: {
+              input: 1.0,
+              output: 5.0,
+              cache: { read: 0.1, write: 0 },
+              context_over_200k: {
+                input: 2.0,
+                output: 10.0,
+                cache: { read: 0.2, write: 0 },
+              },
+              contextThreshold: 200_000,
+            },
+          },
+        },
+      },
+    ]
+    const result = computeSessionPricing(
+      [
+        {
+          role: "assistant",
+          providerID: "openai",
+          modelID: "gpt-5.6",
+          tokens: {
+            input: 150_000,
+            output: 1_000,
+            cache: { read: 40_000, write: 20_000 },
+          },
+        },
+      ],
+      providers,
+      { enabled: true, timezone: "UTC", schedule: [], contextThreshold: 200_000, providers: {} },
+    )
+    // 150k + 40k + 20k = 210k > 200k -> over tier: (150k * 2.0 + 1k * 10.0 + 40k * 0.2) / 1M = 0.318.
+    expect(result.cost).toBeCloseTo(0.318, 6)
   })
 })
 

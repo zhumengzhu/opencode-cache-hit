@@ -1,18 +1,6 @@
 import type { ModelCost } from "../types.ts"
 
 /**
- * Effective single-step context window occupancy for `>200k` tier selection:
- * prefers explicit `contextTokens` (ACP multi-step turns) over `input + cacheRead`.
- */
-export function effectiveContextTokens(
-  input: number,
-  cacheRead: number,
-  contextTokens?: number,
-): number {
-  return contextTokens ?? input + cacheRead
-}
-
-/**
  * Context tier: contextTokens above threshold returns the tiered price, else base.
  * threshold prefers the model's own tier size (`cost.contextThreshold`, from runtime tier.size).
  */

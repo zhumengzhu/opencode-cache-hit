@@ -3,6 +3,7 @@
  * without a running OpenCode 2 instance (`tests/v2-adapter.test.ts`).
  */
 import type { AssistantMessage, ModelCost, ProviderInfo, SessionObject, StreamPart } from "../types.ts"
+import { isFiniteNonNegative, tokenContextOccupancy } from "../context-tokens.ts"
 import type {
   V2ContentPart,
   V2Event,
@@ -32,10 +33,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
 }
 
-function isFiniteNonNegative(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-}
-
 function cloneTokens(tokens: V2Message["tokens"]): AssistantMessage["tokens"] {
   if (!tokens) return undefined
   return {
@@ -51,7 +48,7 @@ function cloneTokens(tokens: V2Message["tokens"]): AssistantMessage["tokens"] {
  * extension when present and valid. Returns a fresh copy so downstream callers
  * cannot mutate the host store row or event payload.
  */
-export function extractAcpTurnTokens(native: unknown): AssistantMessage["tokens"] {
+function extractAcpTurnTokens(native: unknown): AssistantMessage["tokens"] {
   if (!isPlainObject(native)) return undefined
   const acp = native.acp
   if (!isPlainObject(acp)) return undefined
@@ -59,6 +56,7 @@ export function extractAcpTurnTokens(native: unknown): AssistantMessage["tokens"
   if (!isPlainObject(turn)) return undefined
   const cache = turn.cache
   if (!isPlainObject(cache)) return undefined
+  // Strict schema: `native.acp.turnTokens` must carry all 5 finite non-negative fields.
   if (
     !isFiniteNonNegative(turn.input) ||
     !isFiniteNonNegative(turn.output) ||
@@ -76,12 +74,6 @@ export function extractAcpTurnTokens(native: unknown): AssistantMessage["tokens"
   }
 }
 
-function extractContextOccupancy(tokens: V2Message["tokens"]): number | undefined {
-  if (!tokens) return undefined
-  const sum = tokens.input + tokens.cache.read
-  return Number.isFinite(sum) && sum > 0 ? sum : undefined
-}
-
 /**
  * Resolve billing `tokens` and optional single-step `contextTokens` across
  * ordered V2 sources (e.g., store row then step event). Prefers
@@ -93,18 +85,20 @@ function resolveV2Tokens(
 ): Pick<AssistantMessage, "tokens" | "contextTokens"> {
   let acpTurnTokens: AssistantMessage["tokens"]
   let rawTokens: V2Message["tokens"]
+  let contextTokens: number | undefined
   for (const source of sources) {
     if (!source) continue
     acpTurnTokens ??= extractAcpTurnTokens(source.native)
     rawTokens ??= source.tokens
+    if (contextTokens === undefined && source.tokens) {
+      contextTokens = tokenContextOccupancy(
+        source.tokens.input,
+        source.tokens.cache.read,
+        source.tokens.cache.write,
+      )
+    }
   }
   if (!acpTurnTokens) return { tokens: cloneTokens(rawTokens) }
-  let contextTokens: number | undefined
-  for (const source of sources) {
-    if (!source?.tokens) continue
-    contextTokens = extractContextOccupancy(source.tokens)
-    if (contextTokens !== undefined) break
-  }
   return contextTokens !== undefined
     ? { tokens: acpTurnTokens, contextTokens }
     : { tokens: acpTurnTokens }

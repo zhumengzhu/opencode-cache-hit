@@ -194,10 +194,10 @@ describe("injectDynamicCosts & loadOpencodeProviders", () => {
 })
 
 describe("contextTokens in timeline dashboard", () => {
-  test("isValidRecord validates optional non-negative finite contextTokens", () => {
+  test("isValidRecord validates optional positive finite contextTokens", () => {
     expect(isValidRecord(JSON.parse(rec()))).toBe(true)
     expect(isValidRecord(JSON.parse(rec({ contextTokens: 89_672 })))).toBe(true)
-    expect(isValidRecord(JSON.parse(rec({ contextTokens: 0 })))).toBe(true)
+    expect(isValidRecord(JSON.parse(rec({ contextTokens: 0 })))).toBe(false)
     expect(isValidRecord(JSON.parse(rec({ contextTokens: -1 })))).toBe(false)
     expect(isValidRecord(JSON.parse(rec({ contextTokens: "89672" })))).toBe(false)
     expect(isValidRecord(JSON.parse(rec({ contextTokens: null })))).toBe(false)

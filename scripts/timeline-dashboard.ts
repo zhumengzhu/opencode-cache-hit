@@ -24,6 +24,7 @@ import {
   normalizeCostDisplayEmbed,
   type CostDisplayEmbed,
 } from "../src/format-cost.ts"
+import { validContextTokens } from "../src/context-tokens.ts"
 import { loadPluginConfig } from "../src/load-config.ts"
 import { recomputeRecordCost } from "../src/dynamic-pricing/recompute.ts"
 import type { DynamicPricingConfig } from "../src/dynamic-pricing/types.ts"
@@ -282,10 +283,7 @@ export function isValidRecord(v: unknown): v is LlmCallRecord {
   if (r.hitPercent != null && (typeof r.hitPercent !== "number" || !Number.isFinite(r.hitPercent))) {
     return false
   }
-  if (
-    r.contextTokens !== undefined &&
-    (typeof r.contextTokens !== "number" || !Number.isFinite(r.contextTokens) || r.contextTokens < 0)
-  ) {
+  if (r.contextTokens !== undefined && validContextTokens(r.contextTokens) === undefined) {
     return false
   }
   return true

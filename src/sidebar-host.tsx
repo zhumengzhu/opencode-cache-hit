@@ -29,12 +29,12 @@ import {
   emptySessionSnapshot,
   aggregateFromSessionObject,
   aggregateSessionFromMessages,
+  latestContextTokens,
   mainSessionHasStats,
   subAgentHasStats,
   toSubAgentSummary,
   withModelFallback,
 } from "./stats.ts"
-import { latestContextTokens } from "./pricing.ts"
 import { createChildSessionSync } from "./child-session-sync.ts"
 import type { SessionListEntry } from "./session-list.ts"
 import { loadPluginConfig } from "./load-config.ts"
@@ -198,7 +198,7 @@ export function CacheHitSidebarHost(props: {
         ? (useTps ? computeAvgTokenSpeed(msgs) || undefined : computeAvgTokenTpotMs(msgs))
         : undefined
       const contextTokens = msgs?.length
-        ? latestContextTokens(msgs, snap.input + snap.cacheRead)
+        ? latestContextTokens(msgs, snap.input + snap.cacheRead + snap.cacheWrite)
         : undefined
       return toSubAgentSummary(cid, snap, speed, createdById.get(cid), contextTokens)
     }

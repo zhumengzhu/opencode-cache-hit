@@ -352,13 +352,27 @@ describe("useCacheHitMetrics", () => {
       expect(pricingTierFor(history)).toBe("over")
     })
 
-    test("falls back to main().input + main().cacheRead when no messages exist", () => {
+    test("includes cache.write when crossing the 200k context tier threshold", () => {
+      const history: AssistantMessage[] = [
+        {
+          id: "m1",
+          role: "assistant",
+          providerID: "openai",
+          modelID: "gpt-5.6",
+          tokens: { input: 150_000, output: 1_000, cache: { read: 40_000, write: 20_000 } },
+        },
+      ]
+      expect(pricingTierFor(history)).toBe("over")
+    })
+
+    test("falls back to main().input + main().cacheRead + main().cacheWrite when no messages exist", () => {
       const base = {
         ...emptySessionSnapshot(),
         providerID: "openai",
         model: "gpt-5.6",
-        input: 120_000,
-        cacheRead: 130_000,
+        input: 150_000,
+        cacheRead: 40_000,
+        cacheWrite: 20_000,
       }
       expect(pricingTierFor([], base)).toBe("over")
     })
