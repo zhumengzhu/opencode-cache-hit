@@ -1,6 +1,6 @@
 # Timeline Duplicate Writes: Analysis and Fix
 
-> **Historical record.** Written when the plugin consumed V1 `message.updated` directly. Current event names and the V1/V2 mapping: [design.md § Event mapping](./design.md#event-mapping).
+> **Historical record.** Written when the plugin consumed V1 `message.updated` directly. Current event names and the V1/V2 mapping: [design.md § Event mapping](./design.md#event-mapping). Current write-side dedupe (in-process bounded FIFO map of successfully written content fingerprints per completed `messageKey`) and reader-side collapsing: [timeline.md § Storage](./timeline.md#storage).
 
 ## Overview
 

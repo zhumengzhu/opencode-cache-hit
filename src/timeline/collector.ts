@@ -6,6 +6,7 @@ import type { AssistantMessage, ProviderInfo } from "../types.ts"
 import { billingCost } from "../dynamic-pricing/context.ts"
 import { resolveModelCost } from "../dynamic-pricing/lookup.ts"
 import { assistantMessageToRecord } from "./records.ts"
+import { createCompletedRecordDeduper } from "./dedupe.ts"
 import { isInteractiveAssistantMessage } from "../stats.ts"
 import {
   appendTimelineRecord,
@@ -23,6 +24,8 @@ export type TimelineCollector = {
   dispose: () => void
   memoryRecords: () => readonly LlmCallRecord[]
 }
+
+const MAX_COMPLETED_KEYS = 4096
 
 export function createTimelineCollector(opts: {
   getConfig: () => TimelineConfig
@@ -48,6 +51,7 @@ export function createTimelineCollector(opts: {
 
   let activeDateKey = localDateKey()
   let memory: LlmCallRecord[] = []
+  const completedDeduper = createCompletedRecordDeduper(MAX_COMPLETED_KEYS)
   let disposed = false
   let purgeDone = false
 
@@ -107,6 +111,9 @@ export function createTimelineCollector(opts: {
       q && q.count,
     )
     if (!rec) return
+    if (!config.flushIncomplete && !rec.isComplete) return
+    // Skip records with invalid timestamps (e.g. uninitialised epoch 1970)
+    if (rec.created.startsWith("1970")) return
     if (rec.cost === 0 && opts.getDynamicPricing) {
       const totalTokens = rec.input + rec.output + rec.reasoning + rec.cacheRead + rec.cacheWrite
       if (totalTokens > 0) {
@@ -132,13 +139,17 @@ export function createTimelineCollector(opts: {
         }
       }
     }
-    if (!config.flushIncomplete && !rec.isComplete) return
-    // Skip records with invalid timestamps (e.g. uninitialised epoch 1970)
-    if (rec.created.startsWith("1970")) return
+
+    const trackCompleted = Boolean(rec.isComplete && rec.messageKey)
+    if (trackCompleted && completedDeduper.isDuplicate(rec)) return
 
     const logsDir = resolveTimelineDir(config)
     const logPath = timelineDailyLogPath(logsDir, ensureDateKey())
-    void defaultAppend(logPath, rec, config).catch(() => {})
+    void defaultAppend(logPath, rec, config)
+      .then(() => {
+        if (!disposed && trackCompleted) completedDeduper.remember(rec)
+      })
+      .catch(() => {})
 
     memory.push(rec)
     const max = config.maxMemoryRows
@@ -153,6 +164,7 @@ export function createTimelineCollector(opts: {
     dispose: () => {
       disposed = true
       memory = []
+      completedDeduper.clear()
     },
     memoryRecords: () => {
       const max = opts.getConfig().maxMemoryRows
