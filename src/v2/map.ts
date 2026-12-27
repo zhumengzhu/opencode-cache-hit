@@ -3,6 +3,7 @@
  * without a running OpenCode 2 instance (`tests/v2-adapter.test.ts`).
  */
 import type { AssistantMessage, ModelCost, ProviderInfo, SessionObject, StreamPart } from "../types.ts"
+import { isFiniteNonNegative, tokenContextOccupancy } from "../context-tokens.ts"
 import type {
   V2ContentPart,
   V2Event,
@@ -28,8 +29,85 @@ export function toMessageTime(time: V2Message["time"]): AssistantMessage["time"]
   return { created: time.created, completed: time.completed }
 }
 
-/** V2 keeps role in `type` and embeds model ids; the contract reads flat fields. */
-export function toAssistantMessage(row: V2Message, sessionID?: string): AssistantMessage {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function cloneTokens(tokens: V2Message["tokens"]): AssistantMessage["tokens"] {
+  if (!tokens) return undefined
+  return {
+    input: tokens.input,
+    output: tokens.output,
+    reasoning: tokens.reasoning,
+    cache: { read: tokens.cache.read, write: tokens.cache.write },
+  }
+}
+
+/**
+ * Extract per-turn billing tokens from OpenCode v2's `native.acp.turnTokens`
+ * extension when present and valid. Returns a fresh copy so downstream callers
+ * cannot mutate the host store row or event payload.
+ */
+function extractAcpTurnTokens(native: unknown): AssistantMessage["tokens"] {
+  if (!isPlainObject(native)) return undefined
+  const acp = native.acp
+  if (!isPlainObject(acp)) return undefined
+  const turn = acp.turnTokens
+  if (!isPlainObject(turn)) return undefined
+  const cache = turn.cache
+  if (!isPlainObject(cache)) return undefined
+  // Strict schema: `native.acp.turnTokens` must carry all 5 finite non-negative fields.
+  if (
+    !isFiniteNonNegative(turn.input) ||
+    !isFiniteNonNegative(turn.output) ||
+    !isFiniteNonNegative(turn.reasoning) ||
+    !isFiniteNonNegative(cache.read) ||
+    !isFiniteNonNegative(cache.write)
+  ) {
+    return undefined
+  }
+  return {
+    input: turn.input,
+    output: turn.output,
+    reasoning: turn.reasoning,
+    cache: { read: cache.read, write: cache.write },
+  }
+}
+
+/**
+ * Resolve billing `tokens` and optional single-step `contextTokens` across
+ * ordered V2 sources (e.g., store row then step event). Prefers
+ * `native.acp.turnTokens` from any source before falling back to raw `tokens`,
+ * and always returns a fresh copy so callers cannot mutate host state.
+ */
+function resolveV2Tokens(
+  ...sources: ReadonlyArray<{ native?: unknown; tokens?: V2Message["tokens"] } | undefined>
+): Pick<AssistantMessage, "tokens" | "contextTokens"> {
+  let acpTurnTokens: AssistantMessage["tokens"]
+  let rawTokens: V2Message["tokens"]
+  let contextTokens: number | undefined
+  for (const source of sources) {
+    if (!source) continue
+    acpTurnTokens ??= extractAcpTurnTokens(source.native)
+    rawTokens ??= source.tokens
+    if (contextTokens === undefined && source.tokens) {
+      contextTokens = tokenContextOccupancy(
+        source.tokens.input,
+        source.tokens.cache.read,
+        source.tokens.cache.write,
+      )
+    }
+  }
+  if (!acpTurnTokens) return { tokens: cloneTokens(rawTokens) }
+  return contextTokens !== undefined
+    ? { tokens: acpTurnTokens, contextTokens }
+    : { tokens: acpTurnTokens }
+}
+
+function toAssistantMessageBase(
+  row: V2Message,
+  sessionID?: string,
+): Omit<AssistantMessage, "tokens" | "contextTokens"> {
   return {
     id: row.id,
     messageID: row.id,
@@ -43,15 +121,15 @@ export function toAssistantMessage(row: V2Message, sessionID?: string): Assistan
     summary: row.type === "compaction" ? true : undefined,
     finish: row.finish,
     time: toMessageTime(row.time),
-    tokens: row.tokens
-      ? {
-          input: row.tokens.input,
-          output: row.tokens.output,
-          reasoning: row.tokens.reasoning,
-          cache: { read: row.tokens.cache.read, write: row.tokens.cache.write },
-        }
-      : undefined,
     sessionID,
+  }
+}
+
+/** V2 keeps role in `type` and embeds model ids; the contract reads flat fields. */
+export function toAssistantMessage(row: V2Message, sessionID?: string): AssistantMessage {
+  return {
+    ...toAssistantMessageBase(row, sessionID),
+    ...resolveV2Tokens(row),
   }
 }
 
@@ -74,7 +152,7 @@ export function stepMessage(input: {
   /** Applied when neither the row nor the event names a finish (`step.failed` → "error", as V2 projects it). */
   defaultFinish?: string
 }): AssistantMessage {
-  const info = input.row ? toAssistantMessage(input.row, input.sessionID) : undefined
+  const info = input.row ? toAssistantMessageBase(input.row, input.sessionID) : undefined
   const messageID = input.event.data?.assistantMessageID ?? ""
   return {
     ...info,
@@ -87,7 +165,7 @@ export function stepMessage(input: {
     providerID: info?.providerID ?? input.meta?.model?.providerID,
     cost: info?.cost ?? input.event.data?.cost,
     finish: info?.finish ?? input.event.data?.finish ?? input.defaultFinish,
-    tokens: info?.tokens ?? input.event.data?.tokens,
+    ...resolveV2Tokens(input.row, input.event.data),
     // The step end is the durable completion; keep it when the store lags.
     time: {
       created: info?.time?.created ?? input.meta?.started ?? input.event.created ?? Date.now(),

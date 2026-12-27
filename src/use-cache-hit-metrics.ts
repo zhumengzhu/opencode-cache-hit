@@ -17,6 +17,7 @@ import {
   cacheHitRatio,
   computePerCallHitTrend,
   isInteractiveAssistantMessage,
+  latestContextTokens,
   mainSessionHasStats,
   reconcileMainSessionSnapshot,
   shortModelName,
@@ -111,10 +112,14 @@ export function useCacheHitMetrics(props: {
   })
   scheduleBoundary()
 
+  const currentContextTokens = createMemo<number>(() =>
+    latestContextTokens(metricInput(), main().input + main().cacheRead + main().cacheWrite),
+  )
+
   const pricing = createMemo<PricingInfo>(() =>
     computePricing(props.providers(), main().providerID, main().model, main().cacheRead, {
       now: now(),
-      contextTokens: main().input + main().cacheRead,
+      contextTokens: currentContextTokens(),
       rules: dynamicRules(),
     }),
   )
@@ -122,7 +127,7 @@ export function useCacheHitMetrics(props: {
     computeSessionPricing(metricInput(), props.providers(), dynamicRules()),
   )
 
-  // Sub-agent cache savings: level by current time-of-day + each child's total input (input + cacheRead).
+  // Sub-agent cache savings: level by current time-of-day + each child's single-step context (`sub.contextTokens ?? sub.input + sub.cacheRead + sub.cacheWrite`).
   const subsSaved = createMemo(() =>
     computeSubsSaved(subs(), props.providers(), {
       now: now(),

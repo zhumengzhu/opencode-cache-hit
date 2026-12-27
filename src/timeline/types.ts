@@ -22,6 +22,8 @@ export type LlmCallRecord = {
   reasoning: number
   cacheRead: number
   cacheWrite: number
+  /** Single-step context window occupancy for ACP multi-step turns (used for >200k tier pricing). */
+  contextTokens?: number
   cost: number
   /** Injected by timeline-dashboard: cost recomputed with dynamic pricing (time-of-day / context tier). */
   dynCost?: number

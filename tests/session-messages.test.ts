@@ -301,4 +301,71 @@ describe("sticky message storage and live merge", () => {
     invalidateStickyHistory(store, "s1")
     expect(getStickyHistory(store, "s1")).toBeUndefined()
   })
+
+  test("preserves contextTokens on zero-billing interrupted ACP turns across live merge and sticky history", () => {
+    const liveInterrupted: AssistantMessage = {
+      id: "m_interrupted",
+      role: "assistant",
+      providerID: "acp",
+      modelID: "gemini-4-neon",
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      cost: 0,
+      contextTokens: 250_000,
+      time: { created: 1000, completed: 2000 },
+    }
+    const loadedStripped: AssistantMessage = {
+      id: "m_interrupted",
+      role: "assistant",
+      providerID: "acp",
+      modelID: "gemini-4-neon",
+      tokens: undefined,
+      cost: 0,
+      time: { created: 1000, completed: 2001 },
+    }
+
+    const store = new Map() as StickyHistoryStore
+    recordLiveStickyMessage(store, "s1", liveInterrupted)
+    const afterFirstReconcile = reconcileStickyHistory(store, "s1", [loadedStripped], true)
+    expect(afterFirstReconcile).toEqual([liveInterrupted])
+
+    // Second snapshot with no contextTokens must still preserve the confirmed row's contextTokens.
+    const afterSecondReconcile = reconcileStickyHistory(store, "s1", [loadedStripped], true)
+    expect(afterSecondReconcile).toEqual([liveInterrupted])
+
+    // Live merge also prefers the row carrying valid contextTokens at equal usage tier.
+    const merged = mergeHistoryMessage([liveInterrupted], loadedStripped)
+    expect(merged).toEqual([liveInterrupted])
+
+    // A newer loaded row with valid contextTokens still wins at equal usage tier.
+    const loadedNewerCtx: AssistantMessage = {
+      ...loadedStripped,
+      contextTokens: 180_000,
+      time: { created: 1000, completed: 2005 },
+    }
+    expect(reconcileStickyHistory(store, "s1", [loadedNewerCtx], true)).toEqual([loadedNewerCtx])
+
+    // Complete snapshot omitting the confirmed row removes it normally.
+    expect(reconcileStickyHistory(store, "s1", [], true)).toEqual([])
+  })
+
+  test("ignores zero/negative/non-finite contextTokens during sticky merge tie-breaking", () => {
+    const validZeroBilling: AssistantMessage = {
+      id: "m_ctx",
+      role: "assistant",
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      cost: 0,
+      contextTokens: 250_000,
+      time: { created: 1000, completed: 2000 },
+    }
+    for (const badCtx of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const store = new Map() as StickyHistoryStore
+      recordLiveStickyMessage(store, "s1", validZeroBilling)
+      const badRow: AssistantMessage = {
+        ...validZeroBilling,
+        contextTokens: badCtx,
+        time: { created: 1000, completed: 2005 },
+      }
+      expect(reconcileStickyHistory(store, "s1", [badRow], true)).toEqual([validZeroBilling])
+    }
+  })
 })

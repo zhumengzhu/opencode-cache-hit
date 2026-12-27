@@ -61,6 +61,8 @@ export type LlmCallRecord = {
   reasoning: number
   cacheRead: number
   cacheWrite: number
+  /** ACP 多步回合的正数单步上下文窗口占用（`input + cache.read + cache.write`，用于 >200k 分档定价） */
+  contextTokens?: number
   cost: number
   /** 单轮 cache 命中率 0–100；无分母时为 null */
   hitPercent: number | null

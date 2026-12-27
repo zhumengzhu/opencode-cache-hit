@@ -4,7 +4,7 @@ import { useCacheHitMetrics } from "../src/use-cache-hit-metrics.ts"
 import { DEFAULT_DISPLAY, DEFAULT_PLUGIN_CONFIG } from "../src/plugin-config.ts"
 import { emptySessionSnapshot } from "../src/stats.ts"
 import { createPanelLayout } from "../src/tui-panel/use-panel-layout.ts"
-import type { AssistantMessage } from "../src/types.ts"
+import type { AssistantMessage, ProviderInfo } from "../src/types.ts"
 
 describe("useCacheHitMetrics", () => {
   test("computes speed, sparkline, and TTFT from metricMessages when the mirror messages list is empty", () => {
@@ -251,6 +251,130 @@ describe("useCacheHitMetrics", () => {
 
       expect(m.main().input).toBe(500)
       dispose()
+    })
+  })
+
+  describe("context-tier pricing (latestContextTokens)", () => {
+    const tieredProviders: ProviderInfo[] = [
+      {
+        id: "openai",
+        models: {
+          "gpt-5.6": {
+            cost: {
+              input: 2.5,
+              output: 15,
+              cache: { read: 0.25, write: 0 },
+              context_over_200k: {
+                input: 5,
+                output: 30,
+                cache: { read: 0.5, write: 0 },
+              },
+            },
+          },
+        },
+      },
+    ]
+
+    function pricingTierFor(history: AssistantMessage[], base = emptySessionSnapshot()) {
+      let tier: "base" | "over" | undefined
+      createRoot((dispose) => {
+        const m = useCacheHitMetrics({
+          theme: () => ({}),
+          display: DEFAULT_DISPLAY,
+          messages: () => [],
+          metricMessages: () => history,
+          main: () => base,
+          subAgents: () => [],
+          providers: () => tieredProviders,
+          dynamicPricing: DEFAULT_PLUGIN_CONFIG.dynamicPricing,
+          layout: createPanelLayout({ border: () => true }),
+          firstPartTime: () => new Map(),
+        })
+        tier = m.pricing().contextTier
+        dispose()
+      })
+      return tier
+    }
+
+    test("cumulative 2x150k turns stay in base tier", () => {
+      const history: AssistantMessage[] = [
+        {
+          id: "m1",
+          role: "assistant",
+          providerID: "openai",
+          modelID: "gpt-5.6",
+          tokens: { input: 50_000, output: 1_000, cache: { read: 100_000, write: 0 } },
+        },
+        {
+          id: "m2",
+          role: "assistant",
+          providerID: "openai",
+          modelID: "gpt-5.6",
+          tokens: { input: 50_000, output: 1_000, cache: { read: 100_000, write: 0 } },
+        },
+      ]
+      expect(pricingTierFor(history)).toBe("base")
+    })
+
+    test("ACP multi-step turn with contextTokens <= 200k stays in base tier", () => {
+      const history: AssistantMessage[] = [
+        {
+          id: "m1",
+          role: "assistant",
+          providerID: "openai",
+          modelID: "gpt-5.6",
+          tokens: { input: 100_000, output: 2_000, cache: { read: 250_000, write: 0 } },
+          contextTokens: 90_000,
+        },
+      ]
+      expect(pricingTierFor(history)).toBe("base")
+    })
+
+    test("zero-billing interrupted ACP turn with contextTokens > 200k selects over tier", () => {
+      const history: AssistantMessage[] = [
+        {
+          id: "m1",
+          role: "assistant",
+          providerID: "openai",
+          modelID: "gpt-5.6",
+          tokens: { input: 50_000, output: 500, cache: { read: 0, write: 0 } },
+        },
+        {
+          id: "m2",
+          role: "assistant",
+          providerID: "openai",
+          modelID: "gpt-5.6",
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          cost: 0,
+          contextTokens: 337_161,
+        },
+      ]
+      expect(pricingTierFor(history)).toBe("over")
+    })
+
+    test("includes cache.write when crossing the 200k context tier threshold", () => {
+      const history: AssistantMessage[] = [
+        {
+          id: "m1",
+          role: "assistant",
+          providerID: "openai",
+          modelID: "gpt-5.6",
+          tokens: { input: 150_000, output: 1_000, cache: { read: 40_000, write: 20_000 } },
+        },
+      ]
+      expect(pricingTierFor(history)).toBe("over")
+    })
+
+    test("falls back to main().input + main().cacheRead + main().cacheWrite when no messages exist", () => {
+      const base = {
+        ...emptySessionSnapshot(),
+        providerID: "openai",
+        model: "gpt-5.6",
+        input: 150_000,
+        cacheRead: 40_000,
+        cacheWrite: 20_000,
+      }
+      expect(pricingTierFor([], base)).toBe("over")
     })
   })
 })

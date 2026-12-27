@@ -1,3 +1,4 @@
+import { validContextTokens } from "../context-tokens.ts"
 import { generationDurationMs, timingFromAssistantMessage } from "../message-timing.ts"
 import { isInteractiveAssistantMessage, perMessageHitPercent } from "../stats.ts"
 import type { AssistantMessage } from "../types.ts"
@@ -58,6 +59,7 @@ export function assistantMessageToRecord(
   const tpot = genTimeMs !== undefined && genTimeMs >= 500 && tokens > 1
     ? genTimeMs / (tokens - 1)
     : undefined
+  const contextTokens = validContextTokens(msg.contextTokens)
   return {
     schema: 1,
     producer: `opencode/${PLUGIN_VERSION}`,
@@ -77,6 +79,7 @@ export function assistantMessageToRecord(
     reasoning: t.reasoning ?? 0,
     cacheRead: t.cache?.read ?? 0,
     cacheWrite: t.cache?.write ?? 0,
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
     cost: msg.cost ?? 0,
     hitPercent: perMessageHitPercent(msg),
     skippedForHit: skippedForMetrics,

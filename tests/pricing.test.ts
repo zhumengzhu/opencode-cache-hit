@@ -137,6 +137,73 @@ describe("computeSubsSaved", () => {
     const result = computeSubsSaved(subs, MOCK_PROVIDERS)
     expect(result).toBeCloseTo(2.7, 10)
   })
+
+  test("prefers sub.contextTokens over cumulative input + cacheRead for >200k tiering", () => {
+    const providers: ProviderInfo[] = [
+      {
+        id: "openai",
+        models: {
+          "gpt-5.6": {
+            cost: {
+              input: 1.0,
+              output: 3.0,
+              cache: { read: 0.1, write: 0 },
+              context_over_200k: { input: 2.0, output: 6.0, cache: { read: 0.2, write: 0 } },
+            },
+          },
+        },
+      },
+    ]
+    const subs: SubAgentSummary[] = [
+      {
+        id: "s-tiered",
+        model: "gpt-5.6",
+        providerID: "openai",
+        cost: 0,
+        input: 100_000,
+        output: 10_000,
+        reasoning: 0,
+        cacheRead: 250_000,
+        cacheWrite: 0,
+        contextTokens: 90_000,
+      },
+    ]
+    // Base tier savings: 250_000 * (1.0 - 0.1) / 1M = 0.225 (over tier would be 0.45).
+    expect(computeSubsSaved(subs, providers)).toBeCloseTo(0.225, 10)
+  })
+
+  test("includes sub.cacheWrite when crossing the 200k context threshold", () => {
+    const providers: ProviderInfo[] = [
+      {
+        id: "openai",
+        models: {
+          "gpt-5.6": {
+            cost: {
+              input: 1.0,
+              output: 3.0,
+              cache: { read: 0.1, write: 0 },
+              context_over_200k: { input: 2.0, output: 6.0, cache: { read: 0.2, write: 0 } },
+            },
+          },
+        },
+      },
+    ]
+    const subs: SubAgentSummary[] = [
+      {
+        id: "s-write-tier",
+        model: "gpt-5.6",
+        providerID: "openai",
+        cost: 0,
+        input: 150_000,
+        output: 1_000,
+        reasoning: 0,
+        cacheRead: 40_000,
+        cacheWrite: 20_000,
+      },
+    ]
+    // 150k + 40k + 20k = 210k > 200k -> over tier savings: 40_000 * (2.0 - 0.2) / 1M = 0.072.
+    expect(computeSubsSaved(subs, providers)).toBeCloseTo(0.072, 10)
+  })
 })
 
 describe("computeSessionPricing", () => {
@@ -215,6 +282,93 @@ describe("computeSessionPricing", () => {
     // Turn 2: 0.1 * 15 = 1.5
     expect(result.counted).toBe(2)
     expect(result.cost).toBeCloseTo(9.0, 10)
+  })
+
+  test("uses single-step contextTokens instead of multi-step cumulative input+cacheRead for >200k tiering", () => {
+    const providers = [
+      {
+        id: "acp",
+        models: {
+          "gemini-4-neon": {
+            cost: {
+              input: 1.0,
+              output: 5.0,
+              cache: { read: 0.1, write: 0 },
+              context_over_200k: {
+                input: 2.0,
+                output: 10.0,
+                cache: { read: 0.2, write: 0 },
+              },
+              contextThreshold: 200_000,
+            },
+          },
+        },
+      },
+    ]
+    const result = computeSessionPricing(
+      [
+        {
+          role: "assistant",
+          providerID: "acp",
+          modelID: "gemini-4-neon",
+          // Multi-step ACP turn: cumulative input+cacheRead = 1,475,000 (>200k),
+          // but actual context window occupancy is 89,672 (<200k).
+          contextTokens: 89_672,
+          tokens: {
+            input: 75_000,
+            output: 4_000,
+            reasoning: 1_000,
+            cache: { read: 1_400_000, write: 0 },
+          },
+        },
+      ],
+      providers,
+      { enabled: true, timezone: "UTC", schedule: [], contextThreshold: 200_000, providers: {} },
+    )
+    // Base tier: (75k * 1.0 + 5k * 5.0 + 1.4M * 0.1) / 1M = 0.075 + 0.025 + 0.14 = 0.24
+    // Over-200k tier would be 0.48.
+    expect(result.cost).toBeCloseTo(0.24, 6)
+  })
+
+  test("includes cache.write when crossing the 200k context threshold", () => {
+    const providers = [
+      {
+        id: "openai",
+        models: {
+          "gpt-5.6": {
+            cost: {
+              input: 1.0,
+              output: 5.0,
+              cache: { read: 0.1, write: 0 },
+              context_over_200k: {
+                input: 2.0,
+                output: 10.0,
+                cache: { read: 0.2, write: 0 },
+              },
+              contextThreshold: 200_000,
+            },
+          },
+        },
+      },
+    ]
+    const result = computeSessionPricing(
+      [
+        {
+          role: "assistant",
+          providerID: "openai",
+          modelID: "gpt-5.6",
+          tokens: {
+            input: 150_000,
+            output: 1_000,
+            cache: { read: 40_000, write: 20_000 },
+          },
+        },
+      ],
+      providers,
+      { enabled: true, timezone: "UTC", schedule: [], contextThreshold: 200_000, providers: {} },
+    )
+    // 150k + 40k + 20k = 210k > 200k -> over tier: (150k * 2.0 + 1k * 10.0 + 40k * 0.2) / 1M = 0.318.
+    expect(result.cost).toBeCloseTo(0.318, 6)
   })
 })
 
