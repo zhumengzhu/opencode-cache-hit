@@ -29,24 +29,29 @@ export type TimelineCollector = {
 const MAX_PARENT_HOPS = 8
 const MAX_COMPLETED_KEYS = 4096
 
+function normalizeParentId(raw: string | null | undefined): string | null | undefined {
+  return raw === "" ? null : raw
+}
+
 function resolveBackgroundScope(
   sessionID: string,
   getParentId: (id: string) => string | null | undefined,
 ): { rootSessionId: string; scope: "main" | "child" } | undefined {
-  const firstParent = getParentId(sessionID)
-  if (firstParent === undefined) return undefined
-  if (firstParent === null || firstParent === sessionID) {
+  const firstParent = normalizeParentId(getParentId(sessionID))
+  if (firstParent === undefined || firstParent === sessionID) return undefined
+  if (firstParent === null) {
     return { rootSessionId: sessionID, scope: "main" }
   }
   const seen = new Set<string>([sessionID, firstParent])
   let root = firstParent
   for (let i = 0; i < MAX_PARENT_HOPS; i++) {
-    const next = getParentId(root)
-    if (!next || seen.has(next)) break
+    const next = normalizeParentId(getParentId(root))
+    if (next === null) return { rootSessionId: root, scope: "child" }
+    if (next === undefined || seen.has(next)) return undefined
     seen.add(next)
     root = next
   }
-  return { rootSessionId: root, scope: "child" }
+  return undefined
 }
 
 export function createTimelineCollector(opts: {
@@ -189,7 +194,10 @@ export function createTimelineCollector(opts: {
     const logPath = timelineDailyLogPath(logsDir, ensureDateKey())
     void defaultAppend(logPath, rec, config)
       .then(() => {
-        if (!disposed && trackCompleted) completedDeduper.remember(rec)
+        if (!disposed && trackCompleted) {
+          completedDeduper.remember(rec)
+          if (msgID) itlTracker?.markComplete?.(msgID)
+        }
       })
       .catch(() => {})
 

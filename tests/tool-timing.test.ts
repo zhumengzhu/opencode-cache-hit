@@ -644,4 +644,34 @@ describe("createToolTimingTracker", () => {
     expect(t.getDurations("msg_1")).toBeDefined()
     expect(t.getDurations("msg_200")).toBeDefined()
   })
+
+  test("preserves in-flight running tool summary across 250 completed messages and supports delete", () => {
+    const t = createToolTimingTracker()
+    t.handleToolPart("slow_tool", {
+      type: "tool",
+      tool: "read",
+      callID: "call_slow",
+      state: { status: "running", time: { start: 1000 }, input: { filePath: "/repo/src/slow.ts" } },
+    })
+    for (let i = 0; i < 250; i++) {
+      t.handleToolPart(`fast_${i}`, {
+        type: "tool",
+        tool: "read",
+        callID: `call_fast_${i}`,
+        state: { status: "completed", time: { start: 2000, end: 2050 } },
+      })
+    }
+    // V2 finishTool omits state.input; slow_tool must still remember start and summary
+    t.handleToolPart("slow_tool", {
+      type: "tool",
+      tool: "read",
+      callID: "call_slow",
+      state: { status: "completed", time: { end: 1450 } },
+    })
+    expect(t.getDurations("slow_tool")).toEqual([{ tool: "read", summary: "slow.ts", durationMs: 450 }])
+    expect(t.getDurations("fast_0")).toBeUndefined()
+
+    t.delete?.("slow_tool")
+    expect(t.getDurations("slow_tool")).toBeUndefined()
+  })
 })

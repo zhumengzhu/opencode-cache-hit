@@ -115,7 +115,7 @@ export type LlmCallRecord = {
 
 **内存 tracker（`toolTiming` 与 `firstPartTime`）**
 
-`src/tool-timing.ts` 与 `src/itl-tracker.ts` 由 `PluginRuntime`（`src/plugin-runtime.ts`）在插件生命周期内持有，各自跨已访问 session 共享 200 条 FIFO 上限。JSONL 落盘后 **不会** 逐条清理；侧边栏卸载/重挂以及切换主 session 均会保留，直到达到上限被淘汰或插件卸载。
+`src/tool-timing.ts` 与 `src/itl-tracker.ts` 由 `PluginRuntime`（`src/plugin-runtime.ts`）在插件生命周期内持有，各自跨已访问 session 共享 200 条上限。timeline 成功落盘后，`itlTracker.markComplete()` 会释放原始采样数组、仅保留预计算分位数以保证重放去重一致，并在淘汰时优先回收已完成条目而非活跃/进行中的慢消息（全活跃时回退 LRU）。`toolTiming` 同理优先淘汰不含 `running` 工具的条目。
 
 `firstPartTime`（`src/first-part-time.ts`）同样在整个插件生命周期内保留，对所有访问过的 session 共享全局 500 条 FIFO 上限。条目被淘汰后，`generationDurationMs`（`src/message-timing.ts`）会静默回退为 `completed - created`（将 TTFT 计入速度分母），侧边栏 TTFT 显示 `—`。
 
@@ -155,7 +155,7 @@ export type LlmCallRecord = {
 
 事件驱动路径（`plugin-runtime.ts` → `timeline/collector.ts`）：
 
-> **生命周期：** `PluginRuntime` 在 `plugin.tsx` 中按 `TuiApi` 创建一次，因此切换 session 或侧边栏卸载期间（如回到 Home 新会话界面）事件采集仍持续运行。后台 session 通过 `api.state.session.get(sid)` 解析父链：已确认为根 session（无 `parentID`）记为 `scope: "main"`，子 session 沿父链回溯到根节点记为 `scope: "child"`，未知 session（缓存缺失或宿主无 `state.session.get`）会跳过而不会误写为 `main`。
+> **生命周期：** `PluginRuntime` 在 `plugin.tsx` 中按 `TuiApi` 创建一次，因此切换 session 或侧边栏卸载期间（如回到 Home 新会话界面）事件采集仍持续运行。后台 session 通过 `api.state.session.get(sid)` 解析父链：已确认为根 session（无 `parentID` 或为空字符串）记为 `scope: "main"`，父链可确认到达根节点的子 session 记为 `scope: "child"`，无法确认的 session（缓存缺失、中间祖先缺失、环/自环或超过 8 跳）会跳过，不会写入错误的 `rootSessionId`。（缓存缺失时的有界异步补查队列作为后续 follow-up。）
 
 1. `message` 事件携带一条 assistant `Message`。
 2. `handleMessage(sessionID, msg)` 判定 scope（`sessionID === root` 为 `main`，在 `childIds` 内为 `child`，否则经由 `getParentId` 三态父链查询）。

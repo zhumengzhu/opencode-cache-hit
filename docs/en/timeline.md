@@ -105,7 +105,7 @@ Only tools that reached `completed` or `error` are included; still-running tools
 
 **In-memory trackers (`toolTiming` & `firstPartTime`)**
 
-`src/tool-timing.ts` and `src/itl-tracker.ts` live for the plugin's lifetime inside `PluginRuntime` (`src/plugin-runtime.ts`), each with a 200-message FIFO cap across visited sessions. Entries are **not** evicted immediately after JSONL write; they survive sidebar unmount/remount and main-session switches until evicted or plugin dispose.
+`src/tool-timing.ts` and `src/itl-tracker.ts` live for the plugin's lifetime inside `PluginRuntime` (`src/plugin-runtime.ts`), each with a 200-message safety cap across visited sessions. On successful timeline append, `itlTracker.markComplete()` drops raw chunk samples and retains only pre-computed quantiles so replay deduplication stays exact while completed entries are evicted ahead of active/in-flight turns (falling back to LRU among active entries). Similarly, `toolTiming` evicts entries with no `running` tools before active ones.
 
 `firstPartTime` (`src/first-part-time.ts`) shares the same plugin lifetime with a global 500-entry FIFO cap across all visited sessions. Once a `firstPartTime` entry is evicted, `generationDurationMs` (`src/message-timing.ts`) silently falls back to `completed - created` (folding TTFT into the speed denominator) and sidebar TTFT renders `—`.
 
@@ -145,7 +145,7 @@ When all sources fail (e.g. local models with no parts), `ttftMs` is omitted —
 
 Event-driven path in `plugin-runtime.ts` → `timeline/collector.ts`:
 
-> **Lifetime:** `PluginRuntime` is created once per `TuiApi` in `plugin.tsx`, so event capture continues across session switches and while the sidebar is unmounted (e.g., on the Home screen). Background sessions resolve their parent chain via `api.state.session.get(sid)`: confirmed roots (`parentID` absent) record as `scope: "main"`, child sessions walk up to the root and record as `scope: "child"`, and unknown sessions (cache miss or host lacking `state.session.get`) are skipped instead of being misclassified as `main`.
+> **Lifetime:** `PluginRuntime` is created once per `TuiApi` in `plugin.tsx`, so event capture continues across session switches and while the sidebar is unmounted (e.g., on the Home screen). Background sessions resolve their parent chain via `api.state.session.get(sid)`: confirmed roots (`parentID` absent or empty) record as `scope: "main"`, child sessions whose parent chain terminates at a confirmed root record as `scope: "child"`, and unknown sessions (cache miss, unresolved ancestor, cycle/self-loop, or chain deeper than 8 hops) are skipped instead of writing a bogus `rootSessionId`. (Retrying cache-miss background sessions via an async bounded pending queue is tracked as a follow-up.)
 
 1. `message` event delivers one assistant `Message`.
 2. `handleMessage(sessionID, msg)` resolves scope (`main` if `sessionID === root`, `child` if in `childIds`, else tri-state parent-chain lookup via `getParentId`).

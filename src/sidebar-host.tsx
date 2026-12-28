@@ -64,9 +64,6 @@ export function CacheHitSidebarHost(props: {
     void props.sessionId
     return loadPluginConfig()
   })
-  createEffect(() => {
-    runtime.setConfig(runtimeConfig())
-  })
   const display = createMemo(() => runtimeConfig().display)
   const cacheTTL = createMemo(() => runtimeConfig().cacheTTL)
   const dynamicPricing = createMemo(() => runtimeConfig().dynamicPricing)
@@ -201,12 +198,12 @@ export function CacheHitSidebarHost(props: {
     onCleanup(() => clearTimeout(timer))
   })
 
-  createEffect(() => {
-    runtime.setActiveSession(props.sessionId, childIds())
+  const unbindSession = runtime.bindSession({
+    getRootSessionId: () => props.sessionId,
+    getChildIds: childIds,
+    getConfig: runtimeConfig,
   })
-  onCleanup(() => {
-    runtime.setActiveSession("", [])
-  })
+  onCleanup(unbindSession)
 
   createEffect(() => {
     const sid = props.sessionId

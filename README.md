@@ -185,7 +185,7 @@ The plugin requests main-session history directly with a limit of 10,000 message
 Per assistant turn → JSONL (tokens, cache, cost, TTFT, per-tool `toolDurations`, and `skippedForMetrics`). [docs/en/timeline.md](docs/en/timeline.md) · [中文](docs/zh-CN/timeline.md).
 
 > [!NOTE]
-> **A mounted sidebar is a prerequisite.** The collector runs inside the sidebar host, so when OpenCode does not render the sidebar (terminal ≤ 120 columns without `session.sidebar.toggle`, or any child-session view) **nothing is written at all** — no rows, no error, `timeline.enabled: true` notwithstanding. See § Compatibility.
+> **Plugin-lifetime capture.** Event capture runs inside `PluginRuntime` (created once per `TuiApi`), so timeline logging continues across session switches and while the sidebar is unmounted (e.g. on the Home screen). Background sessions outside the active session tree resolve their parent chain via `api.state.session.get(sid)`; sessions absent from cache (or with an unresolved parent chain) are skipped instead of being misclassified as `main`.
 
 ```json
 "timeline": {

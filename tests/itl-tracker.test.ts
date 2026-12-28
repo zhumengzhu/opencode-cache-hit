@@ -65,4 +65,30 @@ describe("createItlTracker", () => {
     expect(tracker.getQuantiles("m_1")).toBeDefined()
     expect(tracker.getQuantiles("m_200")).toBeDefined()
   })
+
+  test("preserves active slow message by evicting completed entries first and respects LRU + delete", () => {
+    const tracker = createItlTracker()
+    tracker.trackChunk("slow_active", 1000)
+    tracker.trackChunk("slow_active", 1080)
+    for (let i = 0; i < 250; i++) {
+      tracker.trackChunk(`fast_${i}`, 2000)
+      tracker.trackChunk(`fast_${i}`, 2040)
+      tracker.markComplete?.(`fast_${i}`)
+    }
+    expect(tracker.getQuantiles("slow_active")?.p50).toBe(80)
+    expect(tracker.getQuantiles("fast_0")).toBeUndefined()
+    // Completed entry still retains quantiles until evicted so replay dedupe matches
+    expect(tracker.getQuantiles("fast_249")?.p50).toBe(40)
+
+    // Actively refreshed message stays ahead of LRU eviction among active messages
+    for (let i = 0; i < 210; i++) {
+      if (i % 50 === 0) tracker.trackChunk("slow_active", 3000 + i)
+      tracker.trackChunk(`active_${i}`, 4000)
+      tracker.trackChunk(`active_${i}`, 4010)
+    }
+    expect(tracker.getQuantiles("slow_active")).toBeDefined()
+
+    tracker.delete?.("slow_active")
+    expect(tracker.getQuantiles("slow_active")).toBeUndefined()
+  })
 })

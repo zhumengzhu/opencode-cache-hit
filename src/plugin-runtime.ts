@@ -13,14 +13,19 @@ import { createTimelineCollector } from "./timeline/collector.ts"
 import { createToolTimingTracker } from "./tool-timing.ts"
 import type { AssistantMessage, TuiApi } from "./types.ts"
 
+export type SessionBinding = {
+  getRootSessionId: () => string
+  getChildIds: () => readonly string[]
+  getConfig: () => PluginConfig
+}
+
 export type PluginRuntime = {
   readonly stickyStore: StickyHistoryStore
   readonly firstPartTracker: FirstPartTimeTracker
   readonly instantSpeed: InstantSpeedTracker
   seedTtftFromParts: (msg: AssistantMessage) => void
   sampleStream: (messageID: string) => void
-  setActiveSession: (rootId: string, childIds: readonly string[]) => void
-  setConfig: (config: PluginConfig) => void
+  bindSession: (binding: SessionBinding) => () => void
   onFirstPart: (cb: () => void) => () => void
   dispose: () => void
 }
@@ -33,33 +38,32 @@ export type PluginRuntime = {
  * timeline JSONL or sticky live usage.
  */
 export function createPluginRuntime(api: TuiApi): PluginRuntime {
-  let config: PluginConfig = loadPluginConfig()
-  let activeRootId = ""
-  let lastRootId = ""
-  let activeChildIds: readonly string[] = []
+  const fallbackConfig: PluginConfig = loadPluginConfig()
+  let activeBinding: SessionBinding | undefined
+  const currentConfig = () => activeBinding?.getConfig() ?? fallbackConfig
   const firstPartListeners = new Set<() => void>()
   const stickyStore: StickyHistoryStore = new Map()
 
   const firstPartTracker = createFirstPartTimeTracker()
   const toolTiming = createToolTimingTracker({
-    isSummaryEnabled: (tool) => isToolSummaryEnabled(config.timeline.toolSummary, tool),
+    isSummaryEnabled: (tool) => isToolSummaryEnabled(currentConfig().timeline.toolSummary, tool),
   })
   const itlTracker = createItlTracker()
   /** Trailing-window stream sampler behind the Speed -> Now row. */
   const instantSpeed = createInstantSpeedTracker()
   const timeline = createTimelineCollector({
-    getConfig: () => config.timeline,
-    getRootSessionId: () => activeRootId,
-    getChildIds: () => activeChildIds,
+    getConfig: () => currentConfig().timeline,
+    getRootSessionId: () => activeBinding?.getRootSessionId() ?? "",
+    getChildIds: () => activeBinding?.getChildIds() ?? [],
     getParentId: (sid) => {
       const session = api.state.session.get?.(sid)
       if (!session) return undefined
-      return session.parentID ?? null
+      return session.parentID || null
     },
     firstPartTime: firstPartTracker,
     toolTiming,
     itlTracker,
-    getDynamicPricing: () => config.dynamicPricing,
+    getDynamicPricing: () => currentConfig().dynamicPricing,
     getProviders: () => api.state.provider,
   })
 
@@ -165,14 +169,11 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
     instantSpeed,
     seedTtftFromParts,
     sampleStream,
-    setActiveSession: (rootId, childIds) => {
-      if (rootId && lastRootId && rootId !== lastRootId) timeline.resetForRootChange()
-      if (rootId) lastRootId = rootId
-      activeRootId = rootId
-      activeChildIds = childIds
-    },
-    setConfig: (next) => {
-      config = next
+    bindSession: (binding) => {
+      activeBinding = binding
+      return () => {
+        if (activeBinding === binding) activeBinding = undefined
+      }
     },
     onFirstPart: (cb) => {
       firstPartListeners.add(cb)

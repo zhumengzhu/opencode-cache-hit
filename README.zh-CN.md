@@ -185,7 +185,7 @@ V2 的插件运行在 **OpenCode 内置的 OpenTUI 运行时**上，因此本包
 每 assistant 轮次 → JSONL（tokens、cache、cost、TTFT、各工具 `toolDurations`、`skippedForMetrics`）。详见 [docs/zh-CN/timeline.md](docs/zh-CN/timeline.md)。
 
 > [!NOTE]
-> **前提：侧边栏必须处于挂载状态。** collector 运行在 sidebar host 内，侧边栏未渲染时（终端 ≤ 120 列且未用 `session.sidebar.toggle` 打开，或子 session 视图）**完全不会写入**——没有记录也没有报错，即使 `timeline.enabled: true`。见下文「兼容性」。
+> **插件生命周期采集。** 事件采集运行在 `PluginRuntime`（按 `TuiApi` 创建一次）中，因此在切换 session 或侧边栏卸载期间（如回到 Home 界面）仍会持续写入 timeline JSONL。不在当前会话树内的后台 session 通过 `api.state.session.get(sid)` 解析父链；缓存缺失或父链无法确认的 session 会跳过，而不会误记为 `main`。
 
 ```json
 "timeline": {
