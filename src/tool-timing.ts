@@ -19,6 +19,8 @@ export type ToolDurationRecord = {
 export type ToolTimingTracker = {
   handleToolPart: (messageID: string, part: ToolPartEventData) => void
   getDurations: (messageID: string) => ToolDurationRecord[] | undefined
+  /** Mark a message complete so even stuck `running` tools become evictable ahead of active turns. */
+  markComplete: (messageID: string) => void
   delete: (messageID: string) => void
   reset: () => void
   dispose: () => void
@@ -110,18 +112,23 @@ export function createToolTimingTracker(opts?: {
 }): ToolTimingTracker {
   let disposed = false
   const timing = new Map<string, ToolTimingEntry[]>()
+  const completed = new Set<string>()
   const isSummaryEnabled = opts?.isSummaryEnabled ?? (() => true)
 
   const evictOne = () => {
-    // Prefer evicting messages whose tools have all finished so slow running tools keep start/summary.
+    // Prefer evicting completed messages (or those with no running tools) so active turns keep start/summary.
     for (const [id, list] of timing) {
-      if (list.every((e) => e.status !== "running")) {
+      if (completed.has(id) || list.every((e) => e.status !== "running")) {
         timing.delete(id)
+        completed.delete(id)
         return
       }
     }
     const oldest = timing.keys().next().value
-    if (oldest !== undefined) timing.delete(oldest)
+    if (oldest !== undefined) {
+      timing.delete(oldest)
+      completed.delete(oldest)
+    }
   }
 
   const handleToolPart = (messageID: string, part: ToolPartEventData) => {
@@ -187,13 +194,21 @@ export function createToolTimingTracker(opts?: {
   return {
     handleToolPart,
     getDurations,
+    markComplete: (messageID: string) => {
+      if (timing.has(messageID)) completed.add(messageID)
+    },
     delete: (messageID: string) => {
       timing.delete(messageID)
+      completed.delete(messageID)
     },
-    reset: () => timing.clear(),
+    reset: () => {
+      timing.clear()
+      completed.clear()
+    },
     dispose: () => {
       disposed = true
       timing.clear()
+      completed.clear()
     },
   }
 }

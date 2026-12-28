@@ -37,19 +37,14 @@ function resolveBackgroundScope(
   sessionID: string,
   getParentId: (id: string) => string | null | undefined,
 ): { rootSessionId: string; scope: "main" | "child" } | undefined {
-  const firstParent = normalizeParentId(getParentId(sessionID))
-  if (firstParent === undefined || firstParent === sessionID) return undefined
-  if (firstParent === null) {
-    return { rootSessionId: sessionID, scope: "main" }
-  }
-  const seen = new Set<string>([sessionID, firstParent])
-  let root = firstParent
-  for (let i = 0; i < MAX_PARENT_HOPS; i++) {
-    const next = normalizeParentId(getParentId(root))
-    if (next === null) return { rootSessionId: root, scope: "child" }
+  const seen = new Set<string>([sessionID])
+  let current = sessionID
+  for (let hop = 0; hop <= MAX_PARENT_HOPS; hop++) {
+    const next = normalizeParentId(getParentId(current))
+    if (next === null) return { rootSessionId: current, scope: hop === 0 ? "main" : "child" }
     if (next === undefined || seen.has(next)) return undefined
     seen.add(next)
-    root = next
+    current = next
   }
   return undefined
 }
@@ -194,10 +189,7 @@ export function createTimelineCollector(opts: {
     const logPath = timelineDailyLogPath(logsDir, ensureDateKey())
     void defaultAppend(logPath, rec, config)
       .then(() => {
-        if (!disposed && trackCompleted) {
-          completedDeduper.remember(rec)
-          if (msgID) itlTracker?.markComplete?.(msgID)
-        }
+        if (!disposed && trackCompleted) completedDeduper.remember(rec)
       })
       .catch(() => {})
 

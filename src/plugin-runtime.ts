@@ -126,6 +126,14 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
       recordLiveStickyMessage(stickyStore, sid, msg)
     }
     timeline.handleMessage(sid, msg)
+    if (msg.role === "assistant" && msg.time?.completed) {
+      const msgID = msg.id ?? msg.messageID
+      if (msgID) {
+        // Freeze ITL quantiles / mark toolTiming evictable regardless of whether timeline appended.
+        itlTracker.markComplete(msgID)
+        toolTiming.markComplete(msgID)
+      }
+    }
   })
 
   const unsubDeleted = api.event.on("session-deleted", (event) => {
@@ -134,6 +142,8 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
 
   const unsubRemoved = api.event.on("message-removed", (event) => {
     invalidateStickyMessage(stickyStore, event.sessionID, event.messageID)
+    itlTracker.delete(event.messageID)
+    toolTiming.delete(event.messageID)
   })
 
   const unsubPart = api.event.on("part", (event) => {

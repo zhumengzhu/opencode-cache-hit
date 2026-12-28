@@ -671,7 +671,40 @@ describe("createToolTimingTracker", () => {
     expect(t.getDurations("slow_tool")).toEqual([{ tool: "read", summary: "slow.ts", durationMs: 450 }])
     expect(t.getDurations("fast_0")).toBeUndefined()
 
-    t.delete?.("slow_tool")
+    t.delete("slow_tool")
     expect(t.getDurations("slow_tool")).toBeUndefined()
+  })
+
+  test("marks completed message with a stuck running tool evictable ahead of active turns", () => {
+    const t = createToolTimingTracker()
+    t.handleToolPart("stuck_done", {
+      type: "tool",
+      tool: "bash",
+      callID: "call_stuck",
+      state: { status: "running", time: { start: 1000 }, input: { command: "echo hi" } },
+    })
+    t.markComplete("stuck_done")
+    t.handleToolPart("real_active", {
+      type: "tool",
+      tool: "read",
+      callID: "call_real",
+      state: { status: "running", time: { start: 1100 }, input: { filePath: "/repo/a.ts" } },
+    })
+    for (let i = 0; i < 199; i++) {
+      t.handleToolPart(`other_${i}`, {
+        type: "tool",
+        tool: "read",
+        callID: `call_${i}`,
+        state: { status: "running", time: { start: 1200 + i } },
+      })
+    }
+    expect(t.getDurations("stuck_done")).toBeUndefined()
+    t.handleToolPart("real_active", {
+      type: "tool",
+      tool: "read",
+      callID: "call_real",
+      state: { status: "completed", time: { end: 1500 } },
+    })
+    expect(t.getDurations("real_active")).toEqual([{ tool: "read", summary: "a.ts", durationMs: 400 }])
   })
 })

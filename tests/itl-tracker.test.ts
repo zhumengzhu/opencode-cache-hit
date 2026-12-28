@@ -73,7 +73,7 @@ describe("createItlTracker", () => {
     for (let i = 0; i < 250; i++) {
       tracker.trackChunk(`fast_${i}`, 2000)
       tracker.trackChunk(`fast_${i}`, 2040)
-      tracker.markComplete?.(`fast_${i}`)
+      tracker.markComplete(`fast_${i}`)
     }
     expect(tracker.getQuantiles("slow_active")?.p50).toBe(80)
     expect(tracker.getQuantiles("fast_0")).toBeUndefined()
@@ -88,7 +88,7 @@ describe("createItlTracker", () => {
     }
     expect(tracker.getQuantiles("slow_active")).toBeDefined()
 
-    tracker.delete?.("slow_active")
+    tracker.delete("slow_active")
     expect(tracker.getQuantiles("slow_active")).toBeUndefined()
   })
 })

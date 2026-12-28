@@ -115,7 +115,7 @@ export type LlmCallRecord = {
 
 **内存 tracker（`toolTiming` 与 `firstPartTime`）**
 
-`src/tool-timing.ts` 与 `src/itl-tracker.ts` 由 `PluginRuntime`（`src/plugin-runtime.ts`）在插件生命周期内持有，各自跨已访问 session 共享 200 条上限。timeline 成功落盘后，`itlTracker.markComplete()` 会释放原始采样数组、仅保留预计算分位数以保证重放去重一致，并在淘汰时优先回收已完成条目而非活跃/进行中的慢消息（全活跃时回退 LRU）。`toolTiming` 同理优先淘汰不含 `running` 工具的条目。
+`src/tool-timing.ts` 与 `src/itl-tracker.ts` 由 `PluginRuntime`（`src/plugin-runtime.ts`）在插件生命周期内持有，各自跨已访问 session 共享 200 条上限。assistant 消息完成（`msg.time.completed`）时，`PluginRuntime` 会统一调用两者的 `markComplete()`（无论 timeline 是否写入）：`itlTracker` 释放原始采样数组、仅保留预计算分位数以保证重放去重一致，两个 tracker 都在淘汰时优先回收已完成条目而非活跃/进行中的慢消息（全活跃时回退 LRU）。收到 `message-removed` 时通过 `delete()` 立即清理对应条目。
 
 `firstPartTime`（`src/first-part-time.ts`）同样在整个插件生命周期内保留，对所有访问过的 session 共享全局 500 条 FIFO 上限。条目被淘汰后，`generationDurationMs`（`src/message-timing.ts`）会静默回退为 `completed - created`（将 TTFT 计入速度分母），侧边栏 TTFT 显示 `—`。
 
@@ -293,7 +293,7 @@ export type LlmCallRecord = {
 ### 收集
 
 - `message` 事件携带完整 `Message` 对象。collector 直接订阅事件——无轮询，单进程内通过有界 FIFO Map 对内容完全相同的已完成 `messageKey` 快照去重（更新后的完成快照、`flushIncomplete: true` 流式写入或多进程并发的重复 `messageKey` 行在读取端折叠，见 § 写入流程）。
-- 切换主 session：在两个非空 root ID 之间切换时 `resetForRootChange()` 清空 collector 内存（侧边栏卸载回到 Home 界面会保留 `memoryRecords()`）；`toolTiming`、`itlTracker` 与 `firstPartTime` 在插件生命周期内跨 session 保留（`toolTiming`/`itlTracker` 各自 200 条 FIFO 上限，`firstPartTime` 500 条 FIFO 上限——`firstPartTime` 条目被淘汰后 `generationDurationMs` 回退为 `completed - created`，侧边栏 TTFT 显示 `—`）；新 session 的事件自然到达。**`timeline` 配置**（含 `enabled`、`toolSummary`、`dir`）在切换主 session 时从 `cache-hit.json` 重读，与 `display` / `cacheTTL` / `dynamicPricing` / `cost` 相同；同 session 内改配置且不切换 session 时需重载插件才生效。
+- 切换主 session：`PluginRuntime` 通过 `bindSession()` 绑定当前挂载的 sidebar（owner-checked unbind 避免重挂交叠时互相覆盖），不再在切换 root 时调用 `resetForRootChange()`（该方法仅保留在 `TimelineCollector` 接口上供测试/手动清理）。`toolTiming`、`itlTracker` 与 `firstPartTime` 在插件生命周期内跨 session 保留（`toolTiming`/`itlTracker` 各自 200 条 completed-first LRU 上限，`firstPartTime` 500 条 FIFO 上限——`firstPartTime` 条目被淘汰后 `generationDurationMs` 回退为 `completed - created`，侧边栏 TTFT 显示 `—`）；新 session 的事件自然到达。**`timeline` 配置**（含 `enabled`、`toolSummary`、`dir`）在切换主 session 时从 `cache-hit.json` 重读，与 `display` / `cacheTTL` / `dynamicPricing` / `cost` 相同；同 session 内改配置且不切换 session 时需重载插件才生效。
 - 重启安全：启动前的消息已在上次 session 中写入 JSONL。无需回放，无需扫描。
 
 ## 运行时接入
