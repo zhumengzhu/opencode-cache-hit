@@ -1924,13 +1924,24 @@ describe("genHTML (static vs live refresh behavior)", () => {
       expect(Object.prototype.hasOwnProperty.call(Object.prototype, "tokens")).toBe(false)
       expect(Object.keys(Object.prototype)).toEqual(protoBefore)
 
-      const mixedById = runDashboard(genHTML([badZ, badProto, valid], DEFAULT_COST))
+      const badGarbage = JSON.parse(rec({ messageKey: "badg", created: "2026-01-01garbage", input: 50 }))
+      const mixedById = runDashboard(genHTML([badZ, badProto, badGarbage, valid], DEFAULT_COST))
       expect(mixedById.get("heatmapGrid")!.innerHTML).not.toContain("NaN-NaN-NaN")
       expect(mixedById.get("heatmapGrid")!.innerHTML).toContain('data-date="2026-12-01" data-level="4"')
+      expect(mixedById.get("heatmapGrid")!.innerHTML).toContain('data-date="2026-01-01" data-level="0"')
       expect(mixedById.get("heatmapMeta")!.textContent).toContain("1 active day")
       expect(mixedById.get("filterDateFrom")!.value).toBe("2026-12-01")
       expect(mixedById.get("filterDateTo")!.value).toBe("2026-12-01")
+      // getFilteredData also excludes malformed rows when a date filter is active
+      expect(mixedById.get("detailBody")!.innerHTML).toContain("ok")
+      expect(mixedById.get("detailBody")!.innerHTML).not.toContain("badz")
+      expect(mixedById.get("detailBody")!.innerHTML).not.toContain("badp")
+      expect(mixedById.get("detailBody")!.innerHTML).not.toContain("badg")
       expect(Object.keys(Object.prototype)).toEqual(protoBefore)
+
+      // Static export heatmap anchors to fullMaxDate with no trailing empty days beyond data
+      const lastCellMatches = [...mixedById.get("heatmapGrid")!.innerHTML.matchAll(/data-date="(\d{4}-\d{2}-\d{2})"/g)]
+      expect(lastCellMatches[lastCellMatches.length - 1]?.[1]).toBe("2026-12-01")
     } finally {
       for (const k of ["calls", "tokens", "cost", "hitSum", "hitCount"]) {
         if (Object.prototype.hasOwnProperty.call(Object.prototype, k)) {

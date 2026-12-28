@@ -214,6 +214,8 @@ describe("contextTokens in timeline dashboard", () => {
     expect(isValidRecord(JSON.parse(rec({ created: "2026-99-99T00:00:00Z" })))).toBe(false)
     expect(isValidRecord(JSON.parse(rec({ created: "2026-02-31T00:00:00Z" })))).toBe(false)
     expect(isValidRecord(JSON.parse(rec({ created: "May 1 2026" })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ created: "2026-01-01 " })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ created: "2026-01-01 12:00:00" })))).toBe(false)
     expect(isValidRecord(JSON.parse(rec({ created: "2023-12-31T23:59:59Z" })))).toBe(false)
   })
 

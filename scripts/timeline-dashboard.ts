@@ -270,17 +270,22 @@ export async function resolveInputPaths(patterns: string[]): Promise<string[]> {
     .map((f) => resolve(logDir, f))
 }
 
-function isValidCreatedDate(value: string): boolean {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/.exec(value)
+export function isValidDayStr(s: string): boolean {
+  if (typeof s !== "string") return false
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
   if (!m) return false
   const y = Number(m[1])
   const mo = Number(m[2])
   const d = Number(m[3])
-  if (y < 2024) return false
   const cal = new Date(Date.UTC(y, mo - 1, d))
-  if (cal.getUTCFullYear() !== y || cal.getUTCMonth() + 1 !== mo || cal.getUTCDate() !== d) {
-    return false
-  }
+  return cal.getUTCFullYear() === y && cal.getUTCMonth() + 1 === mo && cal.getUTCDate() === d
+}
+
+function isValidCreatedDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}(?:$|T\d{2}:\d{2})/.test(value)) return false
+  const y = Number(value.slice(0, 4))
+  if (y < 2024) return false
+  if (!isValidDayStr(value.slice(0, 10))) return false
   return Number.isFinite(Date.parse(value))
 }
 
@@ -961,17 +966,11 @@ var dateFromPinned = false
 var dateToPinned = false
 var FACET_IDS = ["filterSession","filterScope","filterProducer","filterProvider","filterModel"]
 
-function isValidDayStr(s) {
-  if (typeof s !== "string") return false
-  var m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(s)
-  if (!m) return false
-  var y = Number(m[1]), mo = Number(m[2]), d = Number(m[3])
-  var cal = new Date(Date.UTC(y, mo - 1, d))
-  return cal.getUTCFullYear() === y && cal.getUTCMonth() + 1 === mo && cal.getUTCDate() === d
-}
+${isValidDayStr.toString()}
 
 function recordDayStr(r) {
   if (!r || typeof r.created !== "string") return ""
+  if (r.created.length > 10 && r.created[10] !== "T") return ""
   var d = r.created.slice(0, 10)
   return isValidDayStr(d) ? d : ""
 }
@@ -1067,7 +1066,7 @@ function syncPresetChrome() {
   syncDayNav()
 }
 
-function applyDatePreset(preset, commitInput) {
+function applyDatePreset(preset, commitInput, precomputedDates) {
   if (preset === "lastN") {
     var days = commitInput ? commitLastDays() : readLastDays()
     if (days == null) return false
@@ -1081,27 +1080,16 @@ function applyDatePreset(preset, commitInput) {
     document.getElementById("filterDateTo").value = today
   } else {
     activeDatePreset = "all"
-    setFullDateRange()
+    setFullDateRange(precomputedDates)
   }
   syncPresetChrome()
   return true
 }
 
-function setFullDateRange() {
+function setFullDateRange(precomputedDates) {
   var fromEl = document.getElementById("filterDateFrom")
   var toEl = document.getElementById("filterDateTo")
-  if (RAW_DATA.length === 0) {
-    fromEl.value = ""
-    toEl.value = ""
-    fullMinDate = ""
-    fullMaxDate = ""
-    autoMinDate = ""
-    autoMaxDate = ""
-    dateFromPinned = false
-    dateToPinned = false
-    return
-  }
-  var dates = uniqueSortedDates()
+  var dates = precomputedDates || uniqueSortedDates()
   if (dates.length === 0) {
     fromEl.value = ""
     toEl.value = ""
@@ -1187,7 +1175,7 @@ function populateFilters(preserve) {
     applyDatePreset(activeDatePreset, false)
   } else if (RAW_DATA.length > 0) {
     if (!preserve) {
-      applyDatePreset("all", false)
+      applyDatePreset("all", false, sortedDates)
     } else if (sortedDates.length > 0) {
       var newMin = sortedDates[0]
       var newMax = sortedDates[sortedDates.length - 1]
@@ -1258,7 +1246,8 @@ function getHeatmapBaseData() {
 function getFilteredData() {
   var f = getFilterCriteria()
   return RAW_DATA.filter(function(r){
-    var d = r.created.slice(0,10)
+    var d = recordDayStr(r)
+    if ((f.df || f.dt) && !d) return false
     if (f.df && d<f.df) return false
     if (f.dt && d>f.dt) return false
     return matchesNonDateFilters(r, f)
@@ -1299,7 +1288,7 @@ function syncHeatmapMetricChrome() {
 function heatmapAnchorEnd() {
   var today = localDateStr(0)
   if (RAW_DATA.length === 0 || !isValidDayStr(fullMaxDate)) return today
-  if (fullMaxDate >= shiftDateStr(today, -30)) {
+  if (LIVE_MODE && fullMaxDate >= shiftDateStr(today, -30)) {
     return fullMaxDate > today ? fullMaxDate : today
   }
   return fullMaxDate

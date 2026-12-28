@@ -14,7 +14,7 @@ import { join, resolve } from "path"
 import { fileURLToPath } from "url"
 import { normalizeCostDisplay, normalizeCostDisplayEmbed } from "../src/format-cost.ts"
 import type { LlmCallRecord } from "../src/timeline/types.ts"
-import { genHTML } from "./timeline-dashboard.ts"
+import { genHTML, isValidDayStr } from "./timeline-dashboard.ts"
 
 const DEFAULT_OUTPUT = resolve(
   fileURLToPath(new URL("..", import.meta.url)),
@@ -78,9 +78,7 @@ export function parseArgs(argv: string[]): ScreenshotArgs {
       if (!next || !/^\d{4}-\d{2}-\d{2}$/.test(next)) {
         throw new Error("--end-date requires YYYY-MM-DD")
       }
-      const [y, m, d] = next.split("-").map(Number)
-      const parsed = new Date(y, m - 1, d, 12, 0, 0)
-      if (parsed.getFullYear() !== y || parsed.getMonth() + 1 !== m || parsed.getDate() !== d) {
+      if (!isValidDayStr(next)) {
         throw new Error(`--end-date is not a valid calendar date: ${next}`)
       }
       endDate = next
