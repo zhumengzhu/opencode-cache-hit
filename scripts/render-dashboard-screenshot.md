@@ -8,7 +8,7 @@ Regenerates `docs/assets/cache-hit-dashboard.png` from a deterministic synthetic
 bun scripts/render-dashboard-screenshot.ts
 ```
 
-This writes a temporary live-mode (`--serve`) HTML page using `genHTML(..., { live: true })`, captures at 2× DPI (`1460×1220` viewport, scrollbars hidden) via headless Chrome/Chromium, and Lanczos-downscales to `900×752` (`docs/assets/cache-hit-dashboard.png`) so it fills GitHub's README column cleanly while fitting inside Kate's `markdownpart` preview.
+This writes a temporary deterministic static HTML page using `genHTML(..., { live: false })` (omitting the wall-clock `Last updated` timestamp), captures at 2× DPI (`1460×1220` viewport, scrollbars hidden, `--lang=en-US`, `TZ=UTC`) via headless Chrome/Chromium, and Lanczos-downscales to `900×752` (`docs/assets/cache-hit-dashboard.png`) so it fills GitHub's README column cleanly while fitting inside Kate's `markdownpart` preview.
 
 ## Options
 
@@ -22,7 +22,7 @@ This writes a temporary live-mode (`--serve`) HTML page using `genHTML(..., { li
 
 ## What the synthetic dataset shows
 
-- **~570 deterministic calls** across ~11 months (multi-intensity days for the 53-week **Activity Heatmap**, plus dense recent calls so **Token Volume** bars render clearly).
+- **~530 deterministic calls** across ~11 months (multi-intensity days for the 53-week **Activity Heatmap**, plus dense recent calls so **Token Volume** bars render clearly; computed with UTC calendar math so counts do not shift across DST/timezones).
 - **4 models / providers / producers**: `claude-sonnet-4-5` (`anthropic`), `deepseek-v3.2` (`deepseek`), `gpt-5.2-codex` (`openai`), and `gemini-2.5-pro` (`acp` / `pi`) with both `main` and `child` scopes.
 - **Cost display**: uses default `normalizeCostDisplay(null)` (`USD` → `CNY @ 6.77`) regardless of `~/.config/opencode/cache-hit.json`.
 

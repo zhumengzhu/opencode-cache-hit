@@ -113,19 +113,19 @@ export function buildDemoRecords(endDateStr: string): LlmCallRecord[] {
     return seed / 4294967296
   }
   const pad = (n: number) => String(n).padStart(2, "0")
-  const fmtDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  const fmtDate = (d: Date) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
 
   const [ey, em, ed] = endDateStr.split("-").map(Number)
-  const end = new Date(ey, em - 1, ed, 12, 0, 0)
+  const end = new Date(Date.UTC(ey, em - 1, ed, 12, 0, 0))
   const start = new Date(end)
-  start.setDate(start.getDate() - 331)
+  start.setUTCDate(start.getUTCDate() - 331)
 
   const out: LlmCallRecord[] = []
   let seq = 1
 
-  for (let cur = new Date(start); cur <= end; cur.setDate(cur.getDate() + 1)) {
+  for (let cur = new Date(start); cur <= end; cur.setUTCDate(cur.getUTCDate() + 1)) {
     const dateStr = fmtDate(cur)
-    const dow = cur.getDay()
+    const dow = cur.getUTCDay()
     const isWeekend = dow === 0 || dow === 6
     const monthsAgo = (end.getTime() - cur.getTime()) / (86_400_000 * 30)
 
@@ -166,7 +166,7 @@ export function buildDemoRecords(endDateStr: string): LlmCallRecord[] {
       const endSecTotal = hour * 3600 + min * 60 + sec + Math.floor(durMs / 1000)
       const endMs = durMs % 1000
       const endD = new Date(cur)
-      endD.setDate(endD.getDate() + Math.floor(endSecTotal / 86_400))
+      endD.setUTCDate(endD.getUTCDate() + Math.floor(endSecTotal / 86_400))
       const remSec = endSecTotal % 86_400
       const endHour = Math.floor(remSec / 3600)
       const endMin = Math.floor((remSec % 3600) / 60)
@@ -267,7 +267,7 @@ export async function main(argv: string[]): Promise<void> {
 
   const records = buildDemoRecords(args.endDate)
   const cost = normalizeCostDisplayEmbed(normalizeCostDisplay(null))
-  const html = genHTML(records, cost, { live: true })
+  const html = genHTML(records, cost, { live: false })
 
   if (args.htmlOnly) {
     await Bun.write(args.htmlOnly, html)
@@ -284,6 +284,7 @@ export async function main(argv: string[]): Promise<void> {
   const tmpDir = mkdtempSync(join(tmpdir(), "cache-hit-shot-"))
   const htmlPath = join(tmpDir, "dashboard.html")
   const rawPngPath = join(tmpDir, "raw.png")
+  let exitCode = 0
   try {
     await Bun.write(htmlPath, html)
     const res = spawnSync(
@@ -292,28 +293,33 @@ export async function main(argv: string[]): Promise<void> {
         "--headless=new",
         "--disable-gpu",
         "--hide-scrollbars",
+        "--lang=en-US",
         "--force-device-scale-factor=2",
         "--window-size=1460,1220",
         "--virtual-time-budget=4000",
         `--screenshot=${args.width > 0 ? rawPngPath : args.output}`,
         `file://${htmlPath}`,
       ],
-      { stdio: "inherit" },
+      {
+        stdio: "inherit",
+        env: { ...process.env, TZ: "UTC", LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" },
+      },
     )
     if (res.error) {
       console.error(`Failed to run ${browser}: ${res.error.message}`)
-      process.exit(1)
+      exitCode = 1
+    } else if (res.status !== 0) {
+      exitCode = res.status ?? 1
+    } else {
+      if (args.width > 0) {
+        downscalePng(rawPngPath, args.output, args.width)
+      }
+      console.error(`Captured ${records.length} demo records -> ${args.output}`)
     }
-    if (res.status !== 0) {
-      process.exit(res.status ?? 1)
-    }
-    if (args.width > 0) {
-      downscalePng(rawPngPath, args.output, args.width)
-    }
-    console.error(`Captured ${records.length} demo records -> ${args.output}`)
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
   }
+  if (exitCode !== 0) process.exit(exitCode)
 }
 
 if (import.meta.main) {

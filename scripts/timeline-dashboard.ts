@@ -270,12 +270,25 @@ export async function resolveInputPaths(patterns: string[]): Promise<string[]> {
     .map((f) => resolve(logDir, f))
 }
 
+function isValidCreatedDate(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/.exec(value)
+  if (!m) return false
+  const y = Number(m[1])
+  const mo = Number(m[2])
+  const d = Number(m[3])
+  if (y < 2024) return false
+  const cal = new Date(Date.UTC(y, mo - 1, d))
+  if (cal.getUTCFullYear() !== y || cal.getUTCMonth() + 1 !== mo || cal.getUTCDate() !== d) {
+    return false
+  }
+  return Number.isFinite(Date.parse(value))
+}
+
 export function isValidRecord(v: unknown): v is LlmCallRecord {
   if (!v || typeof v !== "object") return false
   const r = v as Record<string, unknown>
   if (r.schema !== 1) return false
-  if (typeof r.created !== "string") return false
-  if (new Date(r.created).getFullYear() < 2024) return false
+  if (typeof r.created !== "string" || !isValidCreatedDate(r.created)) return false
   if (typeof r.sessionId !== "string" || typeof r.rootSessionId !== "string") return false
   if (r.scope !== "main" && r.scope !== "child") return false
   for (const k of ["input", "output", "reasoning", "cacheRead", "cacheWrite", "cost"] as const) {
@@ -948,10 +961,26 @@ var dateFromPinned = false
 var dateToPinned = false
 var FACET_IDS = ["filterSession","filterScope","filterProducer","filterProvider","filterModel"]
 
+function isValidDayStr(s) {
+  if (typeof s !== "string") return false
+  var m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(s)
+  if (!m) return false
+  var y = Number(m[1]), mo = Number(m[2]), d = Number(m[3])
+  var cal = new Date(Date.UTC(y, mo - 1, d))
+  return cal.getUTCFullYear() === y && cal.getUTCMonth() + 1 === mo && cal.getUTCDate() === d
+}
+
+function recordDayStr(r) {
+  if (!r || typeof r.created !== "string") return ""
+  var d = r.created.slice(0, 10)
+  return isValidDayStr(d) ? d : ""
+}
+
 function uniqueSortedDates() {
   var set = new Set()
   for (var i = 0; i < RAW_DATA.length; i++) {
-    set.add(RAW_DATA[i].created.slice(0, 10))
+    var d = recordDayStr(RAW_DATA[i])
+    if (d) set.add(d)
   }
   return Array.from(set).sort()
 }
@@ -983,22 +1012,23 @@ function dayStepTargets() {
   var today = localDateStr(0)
   var df = document.getElementById("filterDateFrom").value
   var dt = document.getElementById("filterDateTo").value
-  var maxDay = (fullMaxDate && fullMaxDate > today) ? fullMaxDate : today
-  var minDay = fullMinDate || ""
-  var prev = null
+  var minDay = isValidDayStr(fullMinDate) ? fullMinDate : ""
+  var maxDay = !isValidDayStr(fullMaxDate)
+    ? ""
+    : LIVE_MODE
+      ? (fullMaxDate > today ? fullMaxDate : today)
+      : fullMaxDate
+  if (!minDay || !maxDay) return { prev: null, next: null }
+  var prev = (df && dt && df === dt)
+    ? shiftDateStr(df, -1)
+    : ((dt && dt < today) ? dt : shiftDateStr(today, -1))
+  if (prev > maxDay) prev = maxDay
+  if (prev < minDay) prev = null
   var next = null
-  if (df && dt && df === dt) {
-    prev = shiftDateStr(df, -1)
-    next = shiftDateStr(df, 1)
-  } else {
-    prev = (dt && dt < today) ? dt : shiftDateStr(today, -1)
-    if (dt && dt < maxDay) {
-      var cand = (minDay && dt < minDay) ? minDay : shiftDateStr(dt, 1)
-      next = cand > maxDay ? maxDay : cand
-    }
+  if (dt && dt < maxDay) {
+    var cand = dt < minDay ? minDay : shiftDateStr(dt, 1)
+    next = cand > maxDay ? maxDay : cand
   }
-  if (prev && (!minDay || prev < minDay)) prev = null
-  if (next && next > maxDay) next = null
   return { prev: prev, next: next }
 }
 
@@ -1072,6 +1102,17 @@ function setFullDateRange() {
     return
   }
   var dates = uniqueSortedDates()
+  if (dates.length === 0) {
+    fromEl.value = ""
+    toEl.value = ""
+    fullMinDate = ""
+    fullMaxDate = ""
+    autoMinDate = ""
+    autoMaxDate = ""
+    dateFromPinned = false
+    dateToPinned = false
+    return
+  }
   autoMinDate = dates[0]
   autoMaxDate = dates[dates.length - 1]
   fullMinDate = autoMinDate
@@ -1126,7 +1167,8 @@ function populateFilters(preserve) {
     if (r.modelId) modelSet.add(r.modelId)
     producerSet.add(r.producer || "unknown")
     providerSet.add(recordProvider(r))
-    dateSet.add(r.created.slice(0, 10))
+    var day = recordDayStr(r)
+    if (day) dateSet.add(day)
   }
   var sessions = Array.from(sessionSet).sort()
   var models = Array.from(modelSet).sort()
@@ -1256,7 +1298,7 @@ function syncHeatmapMetricChrome() {
 
 function heatmapAnchorEnd() {
   var today = localDateStr(0)
-  if (RAW_DATA.length === 0 || !fullMaxDate) return today
+  if (RAW_DATA.length === 0 || !isValidDayStr(fullMaxDate)) return today
   if (fullMaxDate >= shiftDateStr(today, -30)) {
     return fullMaxDate > today ? fullMaxDate : today
   }
@@ -1302,13 +1344,17 @@ function renderHeatmap(baseData) {
   var lastWeekSun = shiftDateStr(anchorEnd, -endDow)
   var startDate = shiftDateStr(lastWeekSun, -(HM_WEEKS - 1) * 7)
 
-  var byDay = {}
+  var byDay = new Map()
   var totals = { activeDays:0, calls:0, tokens:0, cost:0, hitSum:0, hitCount:0 }
   baseData.forEach(function(r){
-    var d = r.created.slice(0, 10)
-    if (d < startDate || d > anchorEnd) return
-    if (!byDay[d]) { byDay[d] = { calls:0, tokens:0, cost:0, hitSum:0, hitCount:0 }; totals.activeDays++ }
-    var s = byDay[d]
+    var d = recordDayStr(r)
+    if (!d || d < startDate || d > anchorEnd) return
+    var s = byDay.get(d)
+    if (!s) {
+      s = { calls:0, tokens:0, cost:0, hitSum:0, hitCount:0 }
+      byDay.set(d, s)
+      totals.activeDays++
+    }
     var tok = totalTokens(r)
     var cst = costOf(r)
     s.calls += 1
@@ -1331,8 +1377,8 @@ function renderHeatmap(baseData) {
   var peakDay = "", peakVal = -1
   if (spec.value) {
     var seen = new Set()
-    Object.keys(byDay).forEach(function(d){
-      var v = spec.value(byDay[d])
+    byDay.forEach(function(stat, d){
+      var v = spec.value(stat)
       if (v > 0 && !seen.has(v)) { seen.add(v); uniqueSorted.push(v) }
       if (v > peakVal || (v === peakVal && d > peakDay)) { peakVal = v; peakDay = d }
     })
@@ -1363,7 +1409,7 @@ function renderHeatmap(baseData) {
         colFirstMonth = Number(dStr.slice(5, 7)) - 1
         firstMonthCols.push(col)
       }
-      var st = byDay[dStr]
+      var st = byDay.get(dStr)
       var level = 0
       if (st) {
         level = spec.value ? (levelByVal.get(spec.value(st)) || 0) : heatmapHitLevel(st)

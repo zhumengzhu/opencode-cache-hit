@@ -1860,4 +1860,111 @@ describe("genHTML (static vs live refresh behavior)", () => {
       new Set([Number((0.01 * DEFAULT_COST.rate).toFixed(6))]),
     )
   })
+
+  test("day stepper caps historical static exports at fullMaxDate and jumps single-day df===dt<minDay to minDay", () => {
+    const pastRows = [
+      JSON.parse(rec({ messageKey: "p1", created: "2026-01-01T10:00:00.000+00:00" })),
+      JSON.parse(rec({ messageKey: "p5", created: "2026-01-05T10:00:00.000+00:00" })),
+    ]
+    const pastById = runDashboard(genHTML(pastRows, DEFAULT_COST))
+    // On All (dt === fullMaxDate === 2026-01-05) in static mode, > must stay disabled
+    expect(pastById.get("dayNext")!.disabled).toBe(true)
+    expect(pastById.get("dayNext")!.title).toBe("Already at latest day")
+
+    // Stepping < to 2026-01-05 keeps > disabled
+    pastById.get("dayPrev")!.dispatch("click")
+    expect(pastById.get("filterDateFrom")!.value).toBe("2026-01-05")
+    expect(pastById.get("dayNext")!.disabled).toBe(true)
+
+    // Single-day mode below minDay jumps > straight to minDay
+    pastById.get("filterDateFrom")!.value = "2025-12-08"
+    pastById.get("filterDateTo")!.value = "2025-12-08"
+    pastById.get("filterDateTo")!.dispatch("change")
+    expect(pastById.get("dayPrev")!.disabled).toBe(true)
+    expect(pastById.get("dayNext")!.disabled).toBe(false)
+    expect(pastById.get("dayNext")!.title).toBe("Next day (2026-01-01)")
+    pastById.get("dayNext")!.dispatch("click")
+    expect(pastById.get("filterDateFrom")!.value).toBe("2026-01-01")
+    expect(pastById.get("filterDateTo")!.value).toBe("2026-01-01")
+
+    // Single-day mode above maxDay clamps < to maxDay and disables >
+    pastById.get("filterDateFrom")!.value = "2026-01-10"
+    pastById.get("filterDateTo")!.value = "2026-01-10"
+    pastById.get("filterDateTo")!.dispatch("change")
+    expect(pastById.get("dayNext")!.disabled).toBe(true)
+    expect(pastById.get("dayPrev")!.title).toBe("Previous day (2026-01-05)")
+    pastById.get("dayPrev")!.dispatch("click")
+    expect(pastById.get("filterDateFrom")!.value).toBe("2026-01-05")
+    expect(pastById.get("filterDateTo")!.value).toBe("2026-01-05")
+
+    // Live mode also jumps single-day df === dt < minDay straight to minDay
+    const liveRows = [
+      JSON.parse(rec({ messageKey: "l1", created: "2026-12-25T10:00:00.000+00:00" })),
+      JSON.parse(rec({ messageKey: "l2", created: "2026-12-26T10:00:00.000+00:00" })),
+    ]
+    const liveById = runDashboard(genHTML(liveRows, DEFAULT_COST, { live: true }))
+    liveById.get("filterDateFrom")!.value = "2026-12-08"
+    liveById.get("filterDateTo")!.value = "2026-12-08"
+    liveById.get("filterDateTo")!.dispatch("change")
+    expect(liveById.get("dayNext")!.title).toBe("Next day (2026-12-25)")
+  })
+
+  test("heatmap ignores malformed created dates without NaN cells or Object.prototype pollution", () => {
+    const valid = JSON.parse(rec({ messageKey: "ok", created: "2026-12-01T10:00:00.000+00:00", input: 100 }))
+    const badZ = JSON.parse(rec({ messageKey: "badz", created: "zzzz", input: 50 }))
+    const badProto = JSON.parse(rec({ messageKey: "badp", created: "__proto__", input: 50 }))
+    const badOnly = [badZ, badProto]
+
+    const protoBefore = Object.keys(Object.prototype)
+    try {
+      const badById = runDashboard(genHTML(badOnly, DEFAULT_COST))
+      expect(badById.get("heatmapGrid")!.innerHTML).not.toContain("NaN-NaN-NaN")
+      expect(badById.get("heatmapMeta")!.textContent).toContain("0 active days")
+      expect(Object.prototype.hasOwnProperty.call(Object.prototype, "calls")).toBe(false)
+      expect(Object.prototype.hasOwnProperty.call(Object.prototype, "tokens")).toBe(false)
+      expect(Object.keys(Object.prototype)).toEqual(protoBefore)
+
+      const mixedById = runDashboard(genHTML([badZ, badProto, valid], DEFAULT_COST))
+      expect(mixedById.get("heatmapGrid")!.innerHTML).not.toContain("NaN-NaN-NaN")
+      expect(mixedById.get("heatmapGrid")!.innerHTML).toContain('data-date="2026-12-01" data-level="4"')
+      expect(mixedById.get("heatmapMeta")!.textContent).toContain("1 active day")
+      expect(mixedById.get("filterDateFrom")!.value).toBe("2026-12-01")
+      expect(mixedById.get("filterDateTo")!.value).toBe("2026-12-01")
+      expect(Object.keys(Object.prototype)).toEqual(protoBefore)
+    } finally {
+      for (const k of ["calls", "tokens", "cost", "hitSum", "hitCount"]) {
+        if (Object.prototype.hasOwnProperty.call(Object.prototype, k)) {
+          delete (Object.prototype as Record<string, unknown>)[k]
+        }
+      }
+    }
+  })
+
+  test("render-dashboard-screenshot is timezone-independent and emits static HTML without wall-clock timestamp", async () => {
+    const checkCounts = (tz: string) => {
+      const res = Bun.spawnSync(
+        [
+          "bun",
+          "-e",
+          'import { buildDemoRecords } from "./scripts/render-dashboard-screenshot.ts"; const r = buildDemoRecords("2026-12-02"); const days = new Set(r.map(x => x.created.slice(0,10))); console.log(JSON.stringify({ records: r.length, days: days.size }));',
+        ],
+        { env: { ...process.env, TZ: tz }, stdout: "pipe", stderr: "pipe" },
+      )
+      expect(res.exitCode).toBe(0)
+      return JSON.parse(res.stdout.toString()) as { records: number; days: number }
+    }
+    expect(checkCounts("UTC")).toEqual({ records: 530, days: 188 })
+    expect(checkCounts("America/Los_Angeles")).toEqual({ records: 530, days: 188 })
+
+    const dir = await tempDir()
+    const htmlOut = join(dir, "demo.html")
+    const shotRes = Bun.spawnSync(
+      ["bun", "scripts/render-dashboard-screenshot.ts", "--end-date", "2026-12-02", "--html-only", htmlOut],
+      { stdout: "pipe", stderr: "pipe" },
+    )
+    expect(shotRes.exitCode).toBe(0)
+    const html = await Bun.file(htmlOut).text()
+    expect(html).toContain("var LIVE_MODE = false")
+    expect(html).not.toContain('id="liveStatus"')
+  })
 })
