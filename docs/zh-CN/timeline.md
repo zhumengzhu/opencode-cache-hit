@@ -115,9 +115,9 @@ export type LlmCallRecord = {
 
 **内存 tracker（`toolTiming` 与 `firstPartTime`）**
 
-`src/tool-timing.ts` 按 `messageID` 维护 `Map<messageID, ToolTimingEntry[]>`，生命周期与当前主 session 绑定。JSONL 落盘后 **不会** 逐条清理。内存随 assistant 轮次 × 每轮 tool 数增长，极长 session 通常为 KB 到低 MB 量级，不属于 GC 意义上的泄漏。切换主 session 时 `sidebar-host` 调用 `toolTiming.reset()`，插件卸载时 `dispose()` 清空。v1 不在 session 内做上限或逐条淘汰。
+`src/tool-timing.ts` 与 `src/itl-tracker.ts` 由 `PluginRuntime`（`src/plugin-runtime.ts`）在插件生命周期内持有，各自跨已访问 session 共享 200 条上限。assistant 消息完成（`msg.time.completed`）时，`PluginRuntime` 会统一调用两者的 `markComplete()`（无论 timeline 是否写入）：`itlTracker` 释放原始采样数组、仅保留预计算分位数以保证重放去重一致，两个 tracker 都在淘汰时优先回收已完成条目而非活跃/进行中的慢消息（全活跃时回退 LRU）。收到 `message-removed` 时通过 `delete()` 立即清理对应条目。
 
-相比之下，`firstPartTime`（`src/first-part-time.ts`）在整个插件生命周期内跨主 session 保留（不随切换清空），对所有访问过的 session 共享全局 500 条 FIFO 上限。条目被淘汰后，`generationDurationMs`（`src/message-timing.ts`）会静默回退为 `completed - created`（将 TTFT 计入速度分母），侧边栏 TTFT 显示 `—`。
+`firstPartTime`（`src/first-part-time.ts`）同样在整个插件生命周期内保留，对所有访问过的 session 共享全局 500 条 FIFO 上限。条目被淘汰后，`generationDurationMs`（`src/message-timing.ts`）会静默回退为 `completed - created`（将 TTFT 计入速度分母），侧边栏 TTFT 显示 `—`。
 
 **`ttftMs` null 处理**
 
@@ -153,12 +153,12 @@ export type LlmCallRecord = {
 
 ## 从消息构建记录
 
-事件驱动路径（`sidebar-host.tsx` → `timeline/collector.ts`）：
+事件驱动路径（`plugin-runtime.ts` → `timeline/collector.ts`）：
 
-> **前提：collector 只在侧边栏挂载期间存在。** 这条路径运行在 sidebar host 内部，所以当 OpenCode 不渲染侧边栏时（终端 ≤ 120 列且未用 `session.sidebar.toggle` 打开，或任何子 session 视图）**完全不会写入 JSONL**：没有记录，也没有报错——即使 `timeline.enabled: true`。见 README「兼容性」。
+> **生命周期：** `PluginRuntime` 在 `plugin.tsx` 中按 `TuiApi` 创建一次，因此切换 session 或侧边栏卸载期间（如回到 Home 新会话界面）事件采集仍持续运行。后台 session 通过 `api.state.session.get(sid)` 解析父链：已确认为根 session（无 `parentID` 或为空字符串）记为 `scope: "main"`，父链可确认到达根节点的子 session 记为 `scope: "child"`，无法确认的 session（缓存缺失、中间祖先缺失、环/自环或超过 8 跳）会跳过，不会写入错误的 `rootSessionId`。（缓存缺失时的有界异步补查队列作为后续 follow-up。）
 
 1. `message` 事件携带一条 assistant `Message`。
-2. `handleMessage(sessionID, msg)` 判定 scope（`sessionID === root` 为 `main`，在 `childIds` 内为 `child`）。
+2. `handleMessage(sessionID, msg)` 判定 scope（`sessionID === root` 为 `main`，在 `childIds` 内为 `child`，否则经由 `getParentId` 三态父链查询）。
 3. `src/timeline/records.ts` 的 `assistantMessageToRecord()` 生成一条 `LlmCallRecord`（TTFT 来自 `firstPartTime`，工具耗时来自 `toolTiming`）。
 4. `timeline.enabled` 且满足 flush 规则 → append 一行 JSONL。
 
@@ -293,7 +293,7 @@ export type LlmCallRecord = {
 ### 收集
 
 - `message` 事件携带完整 `Message` 对象。collector 直接订阅事件——无轮询，单进程内通过有界 FIFO Map 对内容完全相同的已完成 `messageKey` 快照去重（更新后的完成快照、`flushIncomplete: true` 流式写入或多进程并发的重复 `messageKey` 行在读取端折叠，见 § 写入流程）。
-- 切换主 session：`resetForRootChange()` 清空 collector 内存；`sidebar-host` 重置 `toolTiming`，而 `firstPartTime` 在插件生命周期内跨 session 保留（全局 500 条 FIFO 上限覆盖所有访问过的 session；条目被淘汰后 `generationDurationMs` 回退为 `completed - created`，侧边栏 TTFT 显示 `—`）；新 session 的事件自然到达。**`timeline` 配置**（含 `enabled`、`toolSummary`、`dir`）在切换主 session 时从 `cache-hit.json` 重读，与 `display` / `cacheTTL` / `dynamicPricing` / `cost` 相同；同 session 内改配置且不切换 session 时需重载插件才生效。
+- 切换主 session：`PluginRuntime` 通过 `bindSession()` 绑定当前挂载的 sidebar（owner-checked unbind 避免重挂交叠时互相覆盖），不再在切换 root 时调用 `resetForRootChange()`（该方法仅保留在 `TimelineCollector` 接口上供测试/手动清理）。`toolTiming`、`itlTracker` 与 `firstPartTime` 在插件生命周期内跨 session 保留（`toolTiming`/`itlTracker` 各自 200 条 completed-first LRU 上限，`firstPartTime` 500 条 FIFO 上限——`firstPartTime` 条目被淘汰后 `generationDurationMs` 回退为 `completed - created`，侧边栏 TTFT 显示 `—`）；新 session 的事件自然到达。**`timeline` 配置**（含 `enabled`、`toolSummary`、`dir`）在切换主 session 时从 `cache-hit.json` 重读，与 `display` / `cacheTTL` / `dynamicPricing` / `cost` 相同；同 session 内改配置且不切换 session 时需重载插件才生效。
 - 重启安全：启动前的消息已在上次 session 中写入 JSONL。无需回放，无需扫描。
 
 ## 运行时接入
@@ -301,19 +301,19 @@ export type LlmCallRecord = {
 ```mermaid
 sequenceDiagram
   participant E as message event
-  participant H as sidebar-host
+  participant R as plugin-runtime
   participant C as timeline/collector
   participant W as timeline/writer
 
-  E->>H: { info: AssistantMessage }
-  H->>C: handleMessage(info.sessionID, info)
+  E->>R: { info: AssistantMessage }
+  R->>C: handleMessage(info.sessionID, info)
   alt assistant and complete
     C->>W: append JSONL（fire-and-forget）
   end
 ```
 
-- **与 `child-session-sync` 分工**：子 id 列表仍由 `session.list` 负责；时间轴从事件中写 main 和 child session。
-- 无 debounce，无轮询。**作用域**：当前 TUI root session + 其子 session。
+- **与 `child-session-sync` 分工**：子 id 列表仍由 `session.list` 负责；时间轴同时记录当前活跃 main/child session 以及经 `getParentId` 确认归属的后台 session。
+- 无 debounce，无轮询。**作用域**：当前 TUI root session + 其子 session，以及 `state.session.get` 可确认父链的后台 session。
 
 ## UI（分阶段）
 
@@ -379,8 +379,9 @@ bun scripts/timeline-dashboard.ts --serve
 | `token-speed.ts` | 纯速度/TPOT 计算（`computeTokenSpeed`、`computeAvgTokenSpeed`、`computeTokenTpotMs`、`computeAvgTokenTpotMs`） |
 | `streaming-state.ts` | 流式 phase 与 **实时** 窗口（`measureStreamingNow`） |
 | `stats.ts` | 抽出共享 `perMessageHitPercent(msg)`，供 `computePerCallHitTrend` 与 `assistantMessageToRecord` 共用 |
-| `sidebar-host.tsx` | `createFirstPartTimeTracker`（始终）；`createTimelineCollector`（enabled 时落盘） |
-| `plugin.tsx` | 无改动或仅读 config |
+| `plugin-runtime.ts` | 持有插件生命周期内的事件订阅、`stickyStore`、各 tracker 与 `createTimelineCollector` |
+| `sidebar-host.tsx` | 将响应式 UI 状态与 `child-session-sync` 绑定到 `PluginRuntime` |
+| `plugin.tsx` | 按 `TuiApi` 创建 `PluginRuntime`（V2 卸载时 dispose） |
 
 ## 测试
 

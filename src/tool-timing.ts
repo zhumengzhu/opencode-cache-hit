@@ -19,6 +19,9 @@ export type ToolDurationRecord = {
 export type ToolTimingTracker = {
   handleToolPart: (messageID: string, part: ToolPartEventData) => void
   getDurations: (messageID: string) => ToolDurationRecord[] | undefined
+  /** Mark a message complete so even stuck `running` tools become evictable ahead of active turns. */
+  markComplete: (messageID: string) => void
+  delete: (messageID: string) => void
   reset: () => void
   dispose: () => void
 }
@@ -102,12 +105,31 @@ function toolSummary(tool: string, input?: Record<string, unknown>): string | un
   return undefined
 }
 
+const MAX_TRACKED_MESSAGES = 200
+
 export function createToolTimingTracker(opts?: {
   isSummaryEnabled?: (tool: string) => boolean
 }): ToolTimingTracker {
   let disposed = false
   const timing = new Map<string, ToolTimingEntry[]>()
+  const completed = new Set<string>()
   const isSummaryEnabled = opts?.isSummaryEnabled ?? (() => true)
+
+  const evictOne = () => {
+    // Prefer evicting completed messages (or those with no running tools) so active turns keep start/summary.
+    for (const [id, list] of timing) {
+      if (completed.has(id) || list.every((e) => e.status !== "running")) {
+        timing.delete(id)
+        completed.delete(id)
+        return
+      }
+    }
+    const oldest = timing.keys().next().value
+    if (oldest !== undefined) {
+      timing.delete(oldest)
+      completed.delete(oldest)
+    }
+  }
 
   const handleToolPart = (messageID: string, part: ToolPartEventData) => {
     if (disposed || !messageID || part.type !== "tool") return
@@ -116,8 +138,15 @@ export function createToolTimingTracker(opts?: {
     const state = part.state
     if (!state?.status) return
 
-    const entries = timing.get(messageID) ?? []
+    const existing = timing.get(messageID)
+    const entries = existing ?? []
     let entry = entries.find((e) => e.callID === part.callID)
+
+    if (existing) {
+      // Refresh LRU position on updates.
+      timing.delete(messageID)
+      timing.set(messageID, entries)
+    }
 
     if (!entry) {
       entry = {
@@ -127,7 +156,10 @@ export function createToolTimingTracker(opts?: {
         status: "running",
       }
       entries.push(entry)
-      timing.set(messageID, entries)
+      if (!existing) {
+        timing.set(messageID, entries)
+        while (timing.size > MAX_TRACKED_MESSAGES) evictOne()
+      }
     }
 
     if (entry.summary === undefined && state.input && isSummaryEnabled(part.tool)) {
@@ -162,10 +194,21 @@ export function createToolTimingTracker(opts?: {
   return {
     handleToolPart,
     getDurations,
-    reset: () => timing.clear(),
+    markComplete: (messageID: string) => {
+      if (timing.has(messageID)) completed.add(messageID)
+    },
+    delete: (messageID: string) => {
+      timing.delete(messageID)
+      completed.delete(messageID)
+    },
+    reset: () => {
+      timing.clear()
+      completed.clear()
+    },
     dispose: () => {
       disposed = true
       timing.clear()
+      completed.clear()
     },
   }
 }

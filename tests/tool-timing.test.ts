@@ -629,4 +629,82 @@ describe("createToolTimingTracker", () => {
     expect(durations[0].summary).toBeUndefined() // bash disabled
     expect(durations[1].summary).toBe("app.ts") // read enabled
   })
+
+  test("evicts oldest messages FIFO beyond 200 tracked messages", () => {
+    const t = createToolTimingTracker()
+    for (let i = 0; i <= 200; i++) {
+      t.handleToolPart(`msg_${i}`, {
+        type: "tool",
+        tool: "read",
+        callID: `call_${i}`,
+        state: { status: "completed", time: { start: 1000, end: 1050 } },
+      })
+    }
+    expect(t.getDurations("msg_0")).toBeUndefined()
+    expect(t.getDurations("msg_1")).toBeDefined()
+    expect(t.getDurations("msg_200")).toBeDefined()
+  })
+
+  test("preserves in-flight running tool summary across 250 completed messages and supports delete", () => {
+    const t = createToolTimingTracker()
+    t.handleToolPart("slow_tool", {
+      type: "tool",
+      tool: "read",
+      callID: "call_slow",
+      state: { status: "running", time: { start: 1000 }, input: { filePath: "/repo/src/slow.ts" } },
+    })
+    for (let i = 0; i < 250; i++) {
+      t.handleToolPart(`fast_${i}`, {
+        type: "tool",
+        tool: "read",
+        callID: `call_fast_${i}`,
+        state: { status: "completed", time: { start: 2000, end: 2050 } },
+      })
+    }
+    // V2 finishTool omits state.input; slow_tool must still remember start and summary
+    t.handleToolPart("slow_tool", {
+      type: "tool",
+      tool: "read",
+      callID: "call_slow",
+      state: { status: "completed", time: { end: 1450 } },
+    })
+    expect(t.getDurations("slow_tool")).toEqual([{ tool: "read", summary: "slow.ts", durationMs: 450 }])
+    expect(t.getDurations("fast_0")).toBeUndefined()
+
+    t.delete("slow_tool")
+    expect(t.getDurations("slow_tool")).toBeUndefined()
+  })
+
+  test("marks completed message with a stuck running tool evictable ahead of active turns", () => {
+    const t = createToolTimingTracker()
+    t.handleToolPart("stuck_done", {
+      type: "tool",
+      tool: "bash",
+      callID: "call_stuck",
+      state: { status: "running", time: { start: 1000 }, input: { command: "echo hi" } },
+    })
+    t.markComplete("stuck_done")
+    t.handleToolPart("real_active", {
+      type: "tool",
+      tool: "read",
+      callID: "call_real",
+      state: { status: "running", time: { start: 1100 }, input: { filePath: "/repo/a.ts" } },
+    })
+    for (let i = 0; i < 199; i++) {
+      t.handleToolPart(`other_${i}`, {
+        type: "tool",
+        tool: "read",
+        callID: `call_${i}`,
+        state: { status: "running", time: { start: 1200 + i } },
+      })
+    }
+    expect(t.getDurations("stuck_done")).toBeUndefined()
+    t.handleToolPart("real_active", {
+      type: "tool",
+      tool: "read",
+      callID: "call_real",
+      state: { status: "completed", time: { end: 1500 } },
+    })
+    expect(t.getDurations("real_active")).toEqual([{ tool: "read", summary: "a.ts", durationMs: 400 }])
+  })
 })

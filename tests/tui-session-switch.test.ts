@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { buildTui } from "../scripts/build-tui.ts"
@@ -22,9 +22,16 @@ type SwitchResult = {
   frameA2: string
   frameC1: string
   frameC2: string
+  frameBgHome: string
 }
 
 const homeDir = mkdtempSync(join(tmpdir(), "cache-hit-switch-home-"))
+const timelineDir = join(homeDir, "timeline")
+mkdirSync(join(homeDir, ".config", "opencode"), { recursive: true })
+writeFileSync(
+  join(homeDir, ".config", "opencode", "cache-hit.json"),
+  JSON.stringify({ timeline: { enabled: true, dir: timelineDir } }),
+)
 const siteDir = mkdtempSync(join(tmpdir(), "cache-hit-switch-site-"))
 afterAll(() => {
   rmSync(homeDir, { recursive: true, force: true })
@@ -95,5 +102,32 @@ describe("V2 sidebar session switching", () => {
     expect(res.frameC2).toContain("300 tok")
     expect(res.frameC2).toMatch(/Model:\s+gamma-acp/)
     expect(res.frameC2).not.toMatch(/Model:\s+gemini-4-neon-high/)
+
+    // Background completions: both ses_bg_other (settled while viewing ses_b)
+    // and ses_bg_home (settled while sidebar was unmounted on Home screen)
+    // must be written to timeline JSONL and preserved in sticky live state.
+    const files = readdirSync(timelineDir).filter((f) => f.endsWith(".jsonl"))
+    expect(files.length).toBeGreaterThan(0)
+    const records = files.flatMap((f) =>
+      readFileSync(join(timelineDir, f), "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>),
+    )
+    const bgOther = records.find((r) => r.sessionId === "ses_bg_other")
+    expect(bgOther).toBeDefined()
+    expect(bgOther?.scope).toBe("main")
+    expect(bgOther?.rootSessionId).toBe("ses_bg_other")
+    expect(bgOther?.ttftMs).toBe(600)
+    expect(bgOther?.toolDurations).toEqual([{ tool: "read", durationMs: 120 }])
+
+    const bgHome = records.find((r) => r.sessionId === "ses_bg_home")
+    expect(bgHome).toBeDefined()
+    expect(bgHome?.scope).toBe("main")
+    expect(bgHome?.rootSessionId).toBe("ses_bg_home")
+    expect(bgHome?.ttftMs).toBe(400)
+    expect(res.frameBgHome).toContain("80.0%")
+    expect(res.frameBgHome).toContain("bg-home-model")
   }, 30_000)
 })

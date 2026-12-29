@@ -105,9 +105,9 @@ Only tools that reached `completed` or `error` are included; still-running tools
 
 **In-memory trackers (`toolTiming` & `firstPartTime`)**
 
-`src/tool-timing.ts` keeps a `Map<messageID, ToolTimingEntry[]>` for the current main session. Entries are **not** evicted after JSONL write. Memory grows with assistant turns × tools per turn — typically KB to low MB for very long sessions, not a GC leak. Cleared on main session switch (`toolTiming.reset()` in `sidebar-host`) or plugin dispose. v1 does not cap or prune within a session.
+`src/tool-timing.ts` and `src/itl-tracker.ts` live for the plugin's lifetime inside `PluginRuntime` (`src/plugin-runtime.ts`), each with a 200-message safety cap across visited sessions. When an assistant message completes (`msg.time.completed`), `PluginRuntime` calls `markComplete()` on both trackers regardless of whether timeline logging wrote a row: `itlTracker` drops raw chunk samples and retains only pre-computed quantiles so replay deduplication stays exact, and both trackers evict completed entries ahead of active/in-flight turns (falling back to LRU among active entries). On `message-removed`, `delete()` removes the message's entries immediately.
 
-By contrast, `firstPartTime` (`src/first-part-time.ts`) is retained across main-session switches for the plugin's lifetime with a global 500-entry FIFO cap across all visited sessions. Once a `firstPartTime` entry is evicted, `generationDurationMs` (`src/message-timing.ts`) silently falls back to `completed - created` (folding TTFT into the speed denominator) and sidebar TTFT renders `—`.
+`firstPartTime` (`src/first-part-time.ts`) shares the same plugin lifetime with a global 500-entry FIFO cap across all visited sessions. Once a `firstPartTime` entry is evicted, `generationDurationMs` (`src/message-timing.ts`) silently falls back to `completed - created` (folding TTFT into the speed denominator) and sidebar TTFT renders `—`.
 
 **`ttftMs` null handling**
 
@@ -143,12 +143,12 @@ When all sources fail (e.g. local models with no parts), `ttftMs` is omitted —
 
 ## Building records
 
-Event-driven path in `sidebar-host.tsx` → `timeline/collector.ts`:
+Event-driven path in `plugin-runtime.ts` → `timeline/collector.ts`:
 
-> **Prerequisite — the collector only exists while the sidebar is mounted.** This path runs inside the sidebar host, so when OpenCode does not render the sidebar (terminal ≤ 120 columns without `session.sidebar.toggle`, or any child-session view) **no JSONL is written at all**: no rows, no error, `timeline.enabled: true` notwithstanding. See README § Compatibility.
+> **Lifetime:** `PluginRuntime` is created once per `TuiApi` in `plugin.tsx`, so event capture continues across session switches and while the sidebar is unmounted (e.g., on the Home screen). Background sessions resolve their parent chain via `api.state.session.get(sid)`: confirmed roots (`parentID` absent or empty) record as `scope: "main"`, child sessions whose parent chain terminates at a confirmed root record as `scope: "child"`, and unknown sessions (cache miss, unresolved ancestor, cycle/self-loop, or chain deeper than 8 hops) are skipped instead of writing a bogus `rootSessionId`. (Retrying cache-miss background sessions via an async bounded pending queue is tracked as a follow-up.)
 
 1. `message` event delivers one assistant `Message`.
-2. `handleMessage(sessionID, msg)` resolves scope (`main` if `sessionID === root`, else `child` if in `childIds`).
+2. `handleMessage(sessionID, msg)` resolves scope (`main` if `sessionID === root`, `child` if in `childIds`, else tri-state parent-chain lookup via `getParentId`).
 3. `assistantMessageToRecord()` in `src/timeline/records.ts` builds one `LlmCallRecord` (reads TTFT from `firstPartTime`, tool durations from `toolTiming`).
 4. When `timeline.enabled` and flush rules pass → append one JSONL line.
 
@@ -279,7 +279,7 @@ New filename after midnight; previous days remain until cleanup runs.
 ### Collection
 
 - `message` event carries the full `Message` object. The collector subscribes directly — no polling, with per-process content-aware deduplication of identical completed `messageKey` snapshots via a bounded FIFO map (updated completed snapshots, `flushIncomplete: true` flushes, and concurrent-writer duplicates are collapsed on read; see § Write pipeline).
-- Switching main session: `resetForRootChange()` clears collector memory; `toolTiming` resets in `sidebar-host`, while `firstPartTime` is retained across session switches for the plugin's lifetime (global 500-entry FIFO cap across all visited sessions — once evicted, `generationDurationMs` falls back to `completed - created` and sidebar TTFT renders `—`); events for the new session arrive naturally. **`timeline` config** (including `enabled`, `toolSummary`, `dir`) is re-read from `cache-hit.json` on main session switch — same as `display` / `cacheTTL` / `dynamicPricing` / `cost`; edits mid-session without switching sessions require a plugin reload.
+- Switching main session: `PluginRuntime` stays bound to the mounted sidebar via `bindSession()` (owner-checked unbind prevents overlapping remounts from clobbering state), and does not call `resetForRootChange()` on root switches (kept on `TimelineCollector` for tests/manual clears). `toolTiming`, `itlTracker`, and `firstPartTime` stay alive across session switches for the plugin's lifetime (200-entry completed-first LRU caps on `toolTiming`/`itlTracker`, 500-entry FIFO cap on `firstPartTime` — once a `firstPartTime` entry is evicted, `generationDurationMs` falls back to `completed - created` and sidebar TTFT renders `—`); events for the new session arrive naturally. **`timeline` config** (including `enabled`, `toolSummary`, `dir`) is re-read from `cache-hit.json` on main session switch — same as `display` / `cacheTTL` / `dynamicPricing` / `cost`; edits mid-session without switching sessions require a plugin reload.
 - Restarts are safe: messages before startup were already written to JSONL in the previous session. No replay, no scan.
 
 ## Runtime wiring
@@ -287,19 +287,19 @@ New filename after midnight; previous days remain until cleanup runs.
 ```mermaid
 sequenceDiagram
   participant E as message event
-  participant H as sidebar-host
+  participant R as plugin-runtime
   participant C as timeline/collector
   participant W as timeline/writer
 
-  E->>H: { info: AssistantMessage }
-  H->>C: handleMessage(info.sessionID, info)
+  E->>R: { info: AssistantMessage }
+  R->>C: handleMessage(info.sessionID, info)
   alt assistant and complete
     C->>W: append JSONL (fire-and-forget)
   end
 ```
 
-- Child ids from `child-session-sync` / `session.list`; timeline writes main and child sessions from events.
-- No debounce, no polling. Scope: current TUI root session + its children.
+- Child ids from `child-session-sync` / `session.list`; timeline writes active main/child sessions plus background sessions resolved via `getParentId`.
+- No debounce, no polling. Scope: active root + children, plus confirmed background sessions when `state.session.get` knows their lineage.
 
 ## UI phases
 
@@ -355,8 +355,9 @@ The **Model Mix** panel below it ranks models by share of total tokens (input + 
 | `token-speed.ts` | Pure speed/TPOT calculations (`computeTokenSpeed`, `computeAvgTokenSpeed`, `computeTokenTpotMs`, `computeAvgTokenTpotMs`) |
 | `streaming-state.ts` | Streaming phase + **Now** window (`measureStreamingNow`) |
 | `stats.ts` | shared per-message hit % |
-| `sidebar-host.tsx` | `createFirstPartTimeTracker`, `createTimelineCollector` |
-| `plugin.tsx` | reads config |
+| `plugin-runtime.ts` | owns plugin-lifetime event subscriptions, `stickyStore`, trackers, and `createTimelineCollector` |
+| `sidebar-host.tsx` | binds reactive UI state and `child-session-sync` to `PluginRuntime` |
+| `plugin.tsx` | creates `PluginRuntime` per `TuiApi` (disposes on V2 teardown) |
 
 ## Tests
 

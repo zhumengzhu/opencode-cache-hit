@@ -149,9 +149,13 @@ mod.default.setup(ctx)
 if (!slotRender) throw new Error("plugin did not register sidebar.content")
 
 const [sessionID, setSessionID] = createSignal("ses_a")
+const [mounted, setMounted] = createSignal(true)
 
 const setup = (await testRender(
-  () => createComponent(slotRender as SlotRender, mergeProps(() => ({ sessionID: sessionID() }))) as never,
+  () =>
+    (mounted()
+      ? createComponent(slotRender as SlotRender, mergeProps(() => ({ sessionID: sessionID() })))
+      : null) as never,
   { width: 40, height: 30 },
 )) as unknown as {
   renderOnce: () => Promise<unknown>
@@ -245,5 +249,99 @@ setStoreMessages({ ses_c: dbMessages.get("ses_c") ?? [] })
 setSessionID("ses_c")
 const frameC2 = await settle()
 
-console.log(JSON.stringify({ pluginId: mod.default.id, frameA1, frameB, frameA2, frameC1, frameC2 }))
+// Scenario 3 (Background turn while viewing another session):
+// Sidebar is on ses_b while ses_bg_other runs and completes.
+sessions.set("ses_bg_other", { id: "ses_bg_other" })
+setStoreMessages({ ses_b: [msgB] })
+setSessionID("ses_b")
+await settle()
+emitV2({
+  type: "session.step.started",
+  created: now - 3_000,
+  data: {
+    sessionID: "ses_bg_other",
+    assistantMessageID: "msg_bg_other",
+    agent: "build",
+    model: { id: "bg-other-model", providerID: "acp" },
+    started: now - 3_000,
+  },
+})
+emitV2({
+  type: "session.text.started",
+  created: now - 2_400,
+  data: { sessionID: "ses_bg_other", assistantMessageID: "msg_bg_other" },
+})
+emitV2({
+  type: "session.tool.input.started",
+  created: now - 2_000,
+  data: { sessionID: "ses_bg_other", assistantMessageID: "msg_bg_other", id: "call_bg_1", name: "read" },
+})
+emitV2({
+  type: "session.tool.success",
+  created: now - 1_880,
+  data: { sessionID: "ses_bg_other", assistantMessageID: "msg_bg_other", id: "call_bg_1" },
+})
+emitV2({
+  type: "session.step.ended",
+  created: now - 1_000,
+  data: {
+    sessionID: "ses_bg_other",
+    assistantMessageID: "msg_bg_other",
+    cost: 0.3,
+    finish: "stop",
+    tokens: { input: 150, output: 250, reasoning: 0, cache: { read: 850, write: 0 } },
+  },
+})
+await settle()
+
+// Scenario 4 (Background turn while sidebar is unmounted, e.g. Home screen):
+sessions.set("ses_bg_home", { id: "ses_bg_home" })
+setMounted(false)
+await settle()
+emitV2({
+  type: "session.step.started",
+  created: now - 2_000,
+  data: {
+    sessionID: "ses_bg_home",
+    assistantMessageID: "msg_bg_home",
+    agent: "build",
+    model: { id: "bg-home-model", providerID: "acp" },
+    started: now - 2_000,
+  },
+})
+emitV2({
+  type: "session.text.started",
+  created: now - 1_600,
+  data: { sessionID: "ses_bg_home", assistantMessageID: "msg_bg_home" },
+})
+emitV2({
+  type: "session.step.ended",
+  created: now - 500,
+  data: {
+    sessionID: "ses_bg_home",
+    assistantMessageID: "msg_bg_home",
+    cost: 0.2,
+    finish: "stop",
+    tokens: { input: 120, output: 180, reasoning: 0, cache: { read: 480, write: 0 } },
+  },
+})
+await settle()
+
+// Remount sidebar on ses_bg_home with tokenless replay to verify sticky usage too
+dbMessages.set("ses_bg_home", [
+  {
+    id: "msg_rep_a_home",
+    type: "assistant",
+    agent: "Antigravity ACP Server",
+    model: { id: "bg-home-model", providerID: "bg-home-model" },
+    finish: "stop",
+    time: { created: now, completed: now },
+  },
+])
+setStoreMessages({ ses_bg_home: [] })
+setSessionID("ses_bg_home")
+setMounted(true)
+const frameBgHome = await settle()
+
+console.log(JSON.stringify({ pluginId: mod.default.id, frameA1, frameB, frameA2, frameC1, frameC2, frameBgHome }))
 process.exit(0)
