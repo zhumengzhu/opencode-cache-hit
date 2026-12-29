@@ -205,6 +205,20 @@ describe("contextTokens in timeline dashboard", () => {
     expect(isValidRecord({ ...JSON.parse(rec()), contextTokens: Number.POSITIVE_INFINITY })).toBe(false)
   })
 
+  test("isValidRecord rejects malformed, non-ISO, or impossible created dates", () => {
+    expect(isValidRecord(JSON.parse(rec({ created: "2026-01-01" })))).toBe(true)
+    expect(isValidRecord(JSON.parse(rec({ created: "2026-01-01T10:00:00.000Z" })))).toBe(true)
+    expect(isValidRecord(JSON.parse(rec({ created: "zzzz" })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ created: "__proto__" })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ created: "" })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ created: "2026-99-99T00:00:00Z" })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ created: "2026-02-31T00:00:00Z" })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ created: "May 1 2026" })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ created: "2026-01-01 " })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ created: "2026-01-01 12:00:00" })))).toBe(false)
+    expect(isValidRecord(JSON.parse(rec({ created: "2023-12-31T23:59:59Z" })))).toBe(false)
+  })
+
   test("EXPAND_FIELDS includes contextTokens in generated dashboard HTML", () => {
     const html = genHTML([], {
       currency: "USD",
