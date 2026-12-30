@@ -17,7 +17,9 @@ import {
   aggregateFromSessionObject,
   aggregateSessionFromMessages,
   latestContextTokens,
+  isCompletedTokenlessReplay,
   mainSessionHasStats,
+  messageHasUsage,
   subAgentHasStats,
   toSubAgentSummary,
   withModelFallback,
@@ -125,8 +127,15 @@ export function CacheHitSidebarHost(props: {
       client: props.api.client.session,
       sessionId: sid,
       fallback: mirror,
-    }).then((result) => {
+    }).then(async (result) => {
       if (generation !== historyLoadGeneration) return
+      const needsRehydrate =
+        !result.messages.some(messageHasUsage) || result.messages.some(isCompletedTokenlessReplay)
+      if (needsRehydrate && untrack(runtimeConfig).timeline.enabled) {
+        const hydrated = await runtime.rehydrateSession(sid)
+        if (generation !== historyLoadGeneration) return
+        if (hydrated) bumpRefresh()
+      }
       const merged = reconcileStickyHistory(
         stickyStore,
         sid,

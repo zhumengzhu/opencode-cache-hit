@@ -16,7 +16,8 @@ import type { V2Context, V2Event, V2Message, V2Session } from "../../src/v2/type
  * Usage: bun --conditions=browser tests/fixtures/session-switch-runner.ts <bundle path>
  */
 const arg = process.argv[2]
-if (!arg) throw new Error("usage: session-switch-runner.ts <bundle path>")
+if (!arg) throw new Error("usage: session-switch-runner.ts <bundle path> [--restart]")
+const isRestart = process.argv.includes("--restart")
 const bundlePath = isAbsolute(arg) ? arg : resolve(process.cwd(), arg)
 
 const reactive = createRoot(() => {
@@ -143,6 +144,117 @@ const ctx: V2Context = {
       return () => {}
     },
   },
+}
+
+if (isRestart) {
+  // Fresh process cold-start restart against timeline JSONL already on disk in HOME.
+  const repC: V2Message = {
+    id: "msg_rep_a_1",
+    type: "assistant",
+    agent: "Antigravity ACP Server",
+    model: { id: "gemini-4-neon-high", providerID: "gemini-4-neon-high" },
+    finish: "stop",
+    time: { created: now, completed: now },
+  }
+  sessions.clear()
+  sessions.set("ses_b", {
+    id: "ses_b",
+    model: { id: "beta-model", providerID: "prov-b" },
+    cost: 0.75,
+    tokens: { input: 500, output: 100, reasoning: 0, cache: { read: 500, write: 0 } },
+  })
+  sessions.set("ses_c", {
+    id: "ses_c",
+    cost: 0,
+    tokens: { input: 261_300, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  })
+  sessions.set("ses_nocache", {
+    id: "ses_nocache",
+    cost: 0,
+    tokens: { input: 261_300, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  })
+  dbMessages.clear()
+  dbMessages.set("ses_b", [msgB])
+  dbMessages.set("ses_c", [repC])
+  dbMessages.set("ses_nocache", [
+    {
+      id: "msg_rep_nocache",
+      type: "assistant",
+      agent: "Antigravity ACP Server",
+      model: { id: "gemini-4-neon-high", providerID: "gemini-4-neon-high" },
+      finish: "stop",
+      time: { created: now, completed: now },
+    },
+  ])
+
+  mod.default.setup(ctx)
+  if (!slotRender) throw new Error("plugin did not register sidebar.content")
+  const [sid, setSid] = createSignal("ses_c")
+  setStoreMessages({ ses_c: [repC] })
+  const view = (await testRender(
+    () => createComponent(slotRender as SlotRender, mergeProps(() => ({ sessionID: sid() }))),
+    { width: 40, height: 30 },
+  )) as unknown as {
+    renderOnce: () => Promise<unknown>
+    captureCharFrame: () => string
+  }
+  const waitSettle = async () => {
+    for (let i = 0; i < 4; i++) {
+      await new Promise((r) => setTimeout(r, 15))
+      await view.renderOnce()
+    }
+    return view.captureCharFrame()
+  }
+
+  const frameRestartC1 = await waitSettle()
+
+  const postTurnMsg: V2Message = {
+    id: "msg_c_post",
+    type: "assistant",
+    agent: "build",
+    model: { id: "gamma-acp", providerID: "acp" },
+    cost: 0.6,
+    finish: "stop",
+    time: { created: now + 1_000, completed: now + 3_000 },
+    tokens: { input: 100, output: 200, reasoning: 0, cache: { read: 900, write: 0 } },
+  }
+  dbMessages.set("ses_c", [repC, postTurnMsg])
+  emitV2({
+    type: "session.step.started",
+    created: now + 1_000,
+    data: {
+      sessionID: "ses_c",
+      assistantMessageID: "msg_c_post",
+      agent: "build",
+      model: { id: "gamma-acp", providerID: "acp" },
+      started: now + 1_000,
+    },
+  })
+  emitV2({
+    type: "session.step.ended",
+    created: now + 3_000,
+    data: {
+      sessionID: "ses_c",
+      assistantMessageID: "msg_c_post",
+      cost: 0.6,
+      finish: "stop",
+      tokens: { input: 100, output: 200, reasoning: 0, cache: { read: 900, write: 0 } },
+    },
+  })
+  await waitSettle()
+  setStoreMessages({ ses_b: [msgB] })
+  setSid("ses_b")
+  await waitSettle()
+  setStoreMessages({ ses_c: dbMessages.get("ses_c") ?? [] })
+  setSid("ses_c")
+  const frameRestartC2 = await waitSettle()
+
+  setStoreMessages({ ses_nocache: dbMessages.get("ses_nocache") ?? [] })
+  setSid("ses_nocache")
+  const frameNoCache = await waitSettle()
+
+  console.log(JSON.stringify({ frameRestartC1, frameRestartC2, frameNoCache }))
+  process.exit(0)
 }
 
 mod.default.setup(ctx)

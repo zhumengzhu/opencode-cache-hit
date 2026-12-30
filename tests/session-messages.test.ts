@@ -368,4 +368,33 @@ describe("sticky message storage and live merge", () => {
       expect(reconcileStickyHistory(store, "s1", [badRow], true)).toEqual([validZeroBilling])
     }
   })
+
+  test("preserves cached usage when server mixes tokenless replay rows with newer live turns", () => {
+    const store: StickyHistoryStore = new Map()
+    recordLiveStickyMessage(store, "s1", rich)
+    const tokenlessReplay: AssistantMessage = {
+      id: rich.id,
+      role: "assistant",
+      modelID: "m1",
+      providerID: "p1",
+      time: { created: 1000, completed: 2000 },
+    }
+    const liveTurn2: AssistantMessage = {
+      ...rich,
+      id: "msg_live_2",
+      time: { created: 10_000, completed: 12_000 },
+      tokens: { input: 50, output: 80, reasoning: 0, cache: { read: 450, write: 0 } },
+      cost: 0.1,
+    }
+    expect(reconcileStickyHistory(store, "s1", [tokenlessReplay, liveTurn2], true)).toEqual([
+      rich,
+      liveTurn2,
+    ])
+
+    const liveTurn2Updated = { ...liveTurn2, cost: 0.12 }
+    expect(reconcileStickyHistory(store, "s1", [tokenlessReplay, liveTurn2Updated], true)).toEqual([
+      rich,
+      liveTurn2Updated,
+    ])
+  })
 })

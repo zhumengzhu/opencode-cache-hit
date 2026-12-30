@@ -59,6 +59,9 @@ const ADDITIVE_SESSION_FIELDS = ["input", "output", "reasoning", "cacheRead", "c
 /**
  * Reconcile the DB-level session aggregate against message-derived totals.
  * - No base stats → messages are the only source.
+ * - An input-only context stub (`input > 0` with zero output/reasoning/cache,
+ *   corroborated by no usage-bearing messages) is rejected in favor of message
+ *   totals so ACP context-window occupancy never renders as uncached miss tokens.
  * - A message source that exceeds the base in ANY additive field proves the
  *   base is stale/incomplete, so the whole message snapshot wins rather than
  *   mixing fields from two snapshots. An incomplete history can still provide
@@ -74,8 +77,10 @@ const ADDITIVE_SESSION_FIELDS = ["input", "output", "reasoning", "cacheRead", "c
 export function reconcileMainSessionSnapshot(
   base: SessionSnapshot,
   messageTotals: SessionSnapshot,
+  messages?: readonly AssistantMessage[],
 ): SessionSnapshot {
   if (!mainSessionHasStats(base)) return messageTotals
+  if (messages && isInputOnlyContextStub(base, messages)) return messageTotals
   const staleBase = ADDITIVE_SESSION_FIELDS.some(
     (field) => messageTotals[field] > base[field] + 1e-9,
   )
@@ -192,6 +197,35 @@ export function messageHasUsage(msg: AssistantMessage): boolean {
     (t?.cache?.read ?? 0) > 0 ||
     (t?.cache?.write ?? 0) > 0 ||
     (msg.cost ?? 0) > 0
+  )
+}
+
+/** True when a completed interactive assistant row carries neither tokens nor cost (e.g. ACP history replay). */
+export function isCompletedTokenlessReplay(msg: AssistantMessage): boolean {
+  return (
+    msg.role === "assistant" &&
+    isInteractiveAssistantMessage(msg) &&
+    msg.time?.completed !== undefined &&
+    !messageHasUsage(msg)
+  )
+}
+
+/**
+ * True when a session aggregate reports only `input` tokens (e.g. ACP context
+ * window occupancy) while no usage-bearing messages exist to corroborate it.
+ */
+export function isInputOnlyContextStub(
+  base: SessionSnapshot,
+  messages: readonly AssistantMessage[],
+): boolean {
+  return (
+    base.input > 0 &&
+    base.output === 0 &&
+    base.reasoning === 0 &&
+    base.cacheRead === 0 &&
+    base.cacheWrite === 0 &&
+    !messages.some(messageHasUsage) &&
+    (base.cost === 0 || messages.some(isCompletedTokenlessReplay))
   )
 }
 

@@ -69,7 +69,7 @@ function messageHasContextTokens(msg: AssistantMessage): boolean {
   return validContextTokens(msg.contextTokens) !== undefined
 }
 
-function messageIsStickyWorthy(msg: AssistantMessage): boolean {
+export function messageIsStickyWorthy(msg: AssistantMessage): boolean {
   return messageUsesUsage(msg) || messageHasContextTokens(msg)
 }
 

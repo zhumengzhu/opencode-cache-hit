@@ -377,4 +377,59 @@ describe("useCacheHitMetrics", () => {
       expect(pricingTierFor([], base)).toBe("over")
     })
   })
+
+  test("rejects input-only context stub when metricMessages are empty or tokenless replay", () => {
+    const contextStub = {
+      ...emptySessionSnapshot(),
+      input: 261_300,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cost: 0,
+    }
+    const tokenlessReplay: AssistantMessage[] = [
+      {
+        id: "hist_1",
+        role: "assistant",
+        modelID: "gemini-4-neon-high",
+        providerID: "gemini-4-neon-high",
+        time: { created: 1_000, completed: 1_000 },
+      },
+    ]
+
+    createRoot((dispose) => {
+      const mEmpty = useCacheHitMetrics({
+        theme: () => ({}),
+        display: DEFAULT_DISPLAY,
+        messages: () => [],
+        metricMessages: () => [],
+        main: () => contextStub,
+        subAgents: () => [],
+        providers: () => [],
+        dynamicPricing: DEFAULT_PLUGIN_CONFIG.dynamicPricing,
+        layout: createPanelLayout({ border: () => true }),
+        firstPartTime: () => new Map(),
+      })
+      expect(mEmpty.main().input).toBe(0)
+      expect(mEmpty.hasData()).toBe(false)
+
+      const mReplay = useCacheHitMetrics({
+        theme: () => ({}),
+        display: DEFAULT_DISPLAY,
+        messages: () => [],
+        metricMessages: () => tokenlessReplay,
+        main: () => contextStub,
+        subAgents: () => [],
+        providers: () => [],
+        dynamicPricing: DEFAULT_PLUGIN_CONFIG.dynamicPricing,
+        layout: createPanelLayout({ border: () => true }),
+        firstPartTime: () => new Map(),
+      })
+      expect(mReplay.main().input).toBe(0)
+      expect(mReplay.mainHasStats()).toBe(false)
+      expect(mReplay.hasData()).toBe(false)
+      expect(mReplay.sessionPct()).toBe("-")
+      dispose()
+    })
+  })
 })

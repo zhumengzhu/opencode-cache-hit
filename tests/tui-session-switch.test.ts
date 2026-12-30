@@ -25,6 +25,12 @@ type SwitchResult = {
   frameBgHome: string
 }
 
+type RestartResult = {
+  frameRestartC1: string
+  frameRestartC2: string
+  frameNoCache: string
+}
+
 const homeDir = mkdtempSync(join(tmpdir(), "cache-hit-switch-home-"))
 const timelineDir = join(homeDir, "timeline")
 mkdirSync(join(homeDir, ".config", "opencode"), { recursive: true })
@@ -47,8 +53,8 @@ copyFileSync(join(root, "package.json"), join(installedPkg, "package.json"))
 symlinkSync(join(root, "node_modules"), join(installedPkg, "node_modules"), "dir")
 const installedEntry = join(installedPkg, "dist", "tui.js")
 
-async function runSwitch(): Promise<SwitchResult> {
-  const proc = Bun.spawn(["bun", "--conditions=browser", runner, installedEntry], {
+async function runRunner<T>(extraArgs: string[] = []): Promise<T> {
+  const proc = Bun.spawn(["bun", "--conditions=browser", runner, installedEntry, ...extraArgs], {
     cwd: root,
     stdout: "pipe",
     stderr: "pipe",
@@ -63,12 +69,12 @@ async function runSwitch(): Promise<SwitchResult> {
     throw new Error(`switch runner exited ${exitCode}\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`)
   }
   const json = stdout.trim().split("\n").at(-1) ?? ""
-  return JSON.parse(json) as SwitchResult
+  return JSON.parse(json) as T
 }
 
 describe("V2 sidebar session switching", () => {
   test("updates hit %, model, and cost when sessionID changes reactively without unmounting", async () => {
-    const res = await runSwitch()
+    const res = await runRunner<SwitchResult>()
     expect(res.pluginId).toBe("opencode-cache-hit")
 
     // Initial session A: 900/(900+100) = 90.0%, alpha-model, TTFT 1.2s
@@ -129,5 +135,25 @@ describe("V2 sidebar session switching", () => {
     expect(bgHome?.ttftMs).toBe(400)
     expect(res.frameBgHome).toContain("80.0%")
     expect(res.frameBgHome).toContain("bg-home-model")
+
+    // Cold-start restart (fresh process, empty stickyStore): rehydrates ses_c
+    // from timeline JSONL despite tokenless replay and stale 261.3K input-only stub.
+    const restart = await runRunner<RestartResult>(["--restart"])
+    expect(restart.frameRestartC1).toContain("80.0%")
+    expect(restart.frameRestartC1).toContain("gamma-acp")
+    expect(restart.frameRestartC1).toContain("900ms")
+    expect(restart.frameRestartC1).toContain("800 tok")
+    expect(restart.frameRestartC1).toContain("300 tok")
+    expect(restart.frameRestartC1).not.toContain("261.3K")
+
+    // Post-restart live turn + session switch preserves both timeline-rehydrated
+    // turns (800 read, 200 miss, 300 out) and new live turn (900 read, 100 miss, 200 out).
+    expect(restart.frameRestartC2).toContain("90.0%")
+    expect(restart.frameRestartC2).toContain("1.7K tok")
+    expect(restart.frameRestartC2).toContain("500 tok")
+    expect(restart.frameRestartC2).toContain("300 tok")
+
+    // Uncached ACP session with tokenless replay and 261.3K input stub never displays 261.3K Miss.
+    expect(restart.frameNoCache).not.toContain("261.3K")
   }, 30_000)
 })

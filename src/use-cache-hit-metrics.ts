@@ -19,6 +19,7 @@ import {
   isInteractiveAssistantMessage,
   latestContextTokens,
   mainSessionHasStats,
+  messageHasUsage,
   reconcileMainSessionSnapshot,
   shortModelName,
 } from "./stats.ts"
@@ -72,7 +73,9 @@ export function useCacheHitMetrics(props: {
   const activeLineage = createMemo(() => lineages().find((lineage) => lineage.key === activeKey()))
   const messageTotals = createMemo(() => aggregateSessionFromMessages(metricInput()))
   // One session-wide totals snapshot drives tokens, pricing, cost, and Total Hit.
-  const resolvedMain = createMemo(() => reconcileMainSessionSnapshot(props.main(), messageTotals()))
+  const resolvedMain = createMemo(() =>
+    reconcileMainSessionSnapshot(props.main(), messageTotals(), metricInput()),
+  )
   const blendedMain = resolvedMain
   // Active lineage contributes model/provider identity only; totals stay session-wide.
   const main = createMemo<SessionSnapshot>(() => {
@@ -145,10 +148,11 @@ export function useCacheHitMetrics(props: {
   })
 
   const mainHasStats = createMemo(() => mainSessionHasStats(main()))
-  // Session aggregates are authoritative and may be available before the separate
-  // history request completes or when that request fails. Do not hide valid cache
-  // metrics merely because per-turn history is unavailable.
-  const hasData = createMemo(() => mainSessionHasStats(main()) || lineages().length > 0 || subs().length > 0)
+  // Session aggregates remain available before separate history finishes loading,
+  // except input-only cost:0 context stubs rejected by reconcileMainSessionSnapshot().
+  const hasData = createMemo(
+    () => mainSessionHasStats(main()) || metricInput().some(messageHasUsage) || subs().length > 0,
+  )
   // No interactive messages in the main session: show an empty Hit row, not "0.0% warming".
   const noMainData = createMemo(() => lineages().length === 0)
 

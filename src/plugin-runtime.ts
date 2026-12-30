@@ -6,10 +6,14 @@ import { loadPluginConfig } from "./load-config.ts"
 import {
   invalidateStickyHistory,
   invalidateStickyMessage,
+  messageIsStickyWorthy,
   recordLiveStickyMessage,
+  STICKY_SESSION_LIMIT,
   type StickyHistoryStore,
 } from "./session-messages.ts"
 import { createTimelineCollector } from "./timeline/collector.ts"
+import { readTimelineSessionMessages } from "./timeline/reader.ts"
+import { resolveTimelineDir } from "./timeline/writer.ts"
 import { createToolTimingTracker } from "./tool-timing.ts"
 import type { AssistantMessage, TuiApi } from "./types.ts"
 
@@ -26,6 +30,7 @@ export type PluginRuntime = {
   seedTtftFromParts: (msg: AssistantMessage) => void
   sampleStream: (messageID: string) => void
   bindSession: (binding: SessionBinding) => () => void
+  rehydrateSession: (sid: string) => Promise<boolean>
   onFirstPart: (cb: () => void) => () => void
   dispose: () => void
 }
@@ -41,8 +46,12 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
   const fallbackConfig: PluginConfig = loadPluginConfig()
   let activeBinding: SessionBinding | undefined
   const currentConfig = () => activeBinding?.getConfig() ?? fallbackConfig
+  let disposed = false
   const firstPartListeners = new Set<() => void>()
   const stickyStore: StickyHistoryStore = new Map()
+  const hydratedDirsBySession = new Map<string, Set<string>>()
+  const deletedSessionEpochs = new Map<string, number>()
+  const rehydrating = new Map<string, Map<string, Promise<boolean>>>()
 
   const firstPartTracker = createFirstPartTimeTracker()
   const toolTiming = createToolTimingTracker({
@@ -108,6 +117,17 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
     }
   }
 
+  const recordStickyWithEviction = (sid: string, msg: AssistantMessage) => {
+    const oldest =
+      stickyStore.size >= STICKY_SESSION_LIMIT && !stickyStore.has(sid)
+        ? stickyStore.keys().next().value
+        : undefined
+    recordLiveStickyMessage(stickyStore, sid, msg)
+    if (oldest !== undefined && !stickyStore.has(oldest)) {
+      hydratedDirsBySession.delete(oldest)
+    }
+  }
+
   const unsubMessage = api.event.on("message", (event) => {
     const msg = event.info
     const sid = msg.sessionID
@@ -123,7 +143,7 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
     }
     if (!sid) return
     if (msg.role === "assistant") {
-      recordLiveStickyMessage(stickyStore, sid, msg)
+      recordStickyWithEviction(sid, msg)
     }
     timeline.handleMessage(sid, msg)
     if (msg.role === "assistant" && msg.time?.completed) {
@@ -138,6 +158,8 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
 
   const unsubDeleted = api.event.on("session-deleted", (event) => {
     invalidateStickyHistory(stickyStore, event.sessionID)
+    hydratedDirsBySession.delete(event.sessionID)
+    deletedSessionEpochs.set(event.sessionID, (deletedSessionEpochs.get(event.sessionID) ?? 0) + 1)
   })
 
   const unsubRemoved = api.event.on("message-removed", (event) => {
@@ -173,12 +195,67 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
     recordPart(event.messageID, event.field, at, "tui")
   })
 
+  const markHydrated = (sid: string, logsDir: string) => {
+    const dirs = hydratedDirsBySession.get(sid) ?? new Set<string>()
+    dirs.add(logsDir)
+    hydratedDirsBySession.delete(sid)
+    hydratedDirsBySession.set(sid, dirs)
+    while (hydratedDirsBySession.size > STICKY_SESSION_LIMIT) {
+      const oldest = hydratedDirsBySession.keys().next().value
+      if (oldest === undefined) break
+      hydratedDirsBySession.delete(oldest)
+    }
+  }
+
+  const rehydrateSession = (sid: string): Promise<boolean> => {
+    const timelineCfg = currentConfig().timeline
+    if (disposed || !sid || !timelineCfg.enabled) return Promise.resolve(false)
+    const logsDir = resolveTimelineDir(timelineCfg)
+    if (hydratedDirsBySession.get(sid)?.has(logsDir)) return Promise.resolve(false)
+    const dirInflight = rehydrating.get(logsDir)
+    const inflight = dirInflight?.get(sid)
+    if (inflight) return inflight
+
+    const startEpoch = deletedSessionEpochs.get(sid) ?? 0
+    const task = (async () => {
+      const result = await readTimelineSessionMessages({ logsDir, sessionId: sid })
+      if (disposed || (deletedSessionEpochs.get(sid) ?? 0) !== startEpoch) return false
+      if (!result.hadError) markHydrated(sid, logsDir)
+      let appliedTtft = false
+      for (const pt of result.firstPartTimes) {
+        // Avoid letting legacy rows without ttftSource coerce to "sdk" and overwrite a live "tui" timestamp.
+        if (pt.source === undefined && firstPartTracker.get().has(pt.messageId)) continue
+        if (firstPartTracker.handlePart(pt.messageId, "text", pt.startTime, pt.source)) {
+          appliedTtft = true
+        }
+      }
+      const diskUsage = result.messages.filter(messageIsStickyWorthy)
+      if (diskUsage.length === 0) return appliedTtft
+      // recordLiveStickyMessage respects removal tombstones and lets richer live rows win.
+      for (const msg of diskUsage) {
+        recordStickyWithEviction(sid, msg)
+      }
+      return true
+    })().finally(() => {
+      const bucket = rehydrating.get(logsDir)
+      if (bucket?.get(sid) === task) {
+        bucket.delete(sid)
+        if (bucket.size === 0) rehydrating.delete(logsDir)
+      }
+    })
+    const bucket = dirInflight ?? new Map<string, Promise<boolean>>()
+    bucket.set(sid, task)
+    rehydrating.set(logsDir, bucket)
+    return task
+  }
+
   return {
     stickyStore,
     firstPartTracker,
     instantSpeed,
     seedTtftFromParts,
     sampleStream,
+    rehydrateSession,
     bindSession: (binding) => {
       activeBinding = binding
       return () => {
@@ -190,12 +267,15 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
       return () => firstPartListeners.delete(cb)
     },
     dispose: () => {
+      disposed = true
       unsubMessage()
       unsubDeleted()
       unsubRemoved()
       unsubPart()
       unsubDelta()
       firstPartListeners.clear()
+      hydratedDirsBySession.clear()
+      rehydrating.clear()
       firstPartTracker.dispose()
       toolTiming.dispose()
       itlTracker.reset()
