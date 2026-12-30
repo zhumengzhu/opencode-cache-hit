@@ -252,6 +252,6 @@ describe("contextTokens in timeline dashboard", () => {
       chartLabel: "Cost ($)",
       costNote: "",
     })
-    expect(html).toContain('"cacheWrite","contextTokens","cost"')
+    expect(html).toMatch(/"cacheWrite",\s*"contextTokens",\s*"cost"/)
   })
 })

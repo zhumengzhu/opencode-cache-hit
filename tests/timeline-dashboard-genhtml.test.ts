@@ -74,8 +74,8 @@ describe("genHTML placeholder substitution", () => {
       expect(html).toContain(`var LIVE_MODE = ${liveMode}\n`)
       expect(html).toContain(etagLine)
       expect(html).toContain(cursorLine)
-      expect(html).toContain('var COST_DISPLAY = ensureCostDisplay({"currency":"CNY"')
-      expect(html).not.toContain("ensureCostDisplay(TMPL_COST)")
+      expect(html).toContain('var INITIAL_COST = {"currency":"CNY"')
+      expect(html).not.toContain("var INITIAL_COST = TMPL_COST")
       expect(html).not.toContain("var LIVE_MODE = TMPL_LIVE_MODE")
 
       const dataMatch = html.match(/var RAW_DATA = (.*)\nvar LIVE_MODE =/)
