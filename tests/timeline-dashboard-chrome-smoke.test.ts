@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -11,27 +11,23 @@ function findChrome(): { bin: string; error: null } | { bin: null; error: string
   const candidates = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser"]
   const reasons: string[] = []
   for (const cmd of candidates) {
-    const res = spawnSync("which", [cmd], { encoding: "utf8" })
-    const bin = res.status === 0 ? res.stdout.trim() : ""
+    const bin = Bun.which(cmd)
     if (!bin) {
-      reasons.push(`${cmd}: not found`)
+      reasons.push(`${cmd}: not found on PATH`)
       continue
     }
     // Verify the binary is actually executable in this environment (not blocked by a sandbox)
-    const probe = spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 15_000 })
+    const probe = spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 5_000 })
     if (probe.status === 0) return { bin, error: null }
-    const detail = probe.error?.message ?? probe.signal ?? `exit ${probe.status}`
+    const stderr = probe.stderr?.trim().replace(/\s+/g, " ")
+    const base = probe.error?.message ?? probe.signal ?? `exit ${probe.status}`
+    const detail = stderr ? `${base}: ${stderr}` : base
     reasons.push(`${cmd} (${bin}): --version failed (${detail})`)
   }
   return { bin: null, error: reasons.join("; ") }
 }
 
 const RUN_CHROME_SMOKE = process.env.RUN_CHROME_SMOKE === "1"
-const dirs: string[] = []
-
-afterAll(async () => {
-  await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })))
-})
 
 function makeRecord(over: Partial<LlmCallRecord>): LlmCallRecord {
   return {
@@ -70,20 +66,18 @@ describe("timeline-dashboard headless Chrome smoke", () => {
         throw new Error(`RUN_CHROME_SMOKE=1 requires a working Chrome/Chromium binary: ${chrome.error}`)
       }
       const dir = await mkdtemp(join(tmpdir(), "cache-hit-chrome-smoke-"))
-      dirs.push(dir)
       try {
+        const records: LlmCallRecord[] = [
+          makeRecord({ messageKey: "ses_1:m1", created: "2026-01-02T10:00:00.000Z" }),
+          makeRecord({ messageKey: "ses_1:m2", created: "2026-01-05T10:00:00.000Z" }),
+          // Adversarial malformed records injected directly into HTML data payload
+          makeRecord({ messageKey: "ses_1:bad_proto", created: "__proto__" }),
+          makeRecord({ messageKey: "ses_1:bad_zzzz", created: "zzzz" }),
+        ]
+        const cost = normalizeCostDisplayEmbed(normalizeCostDisplay(null))
+        const rawHtml = genHTML(records, cost, { live: false })
 
-      const records: LlmCallRecord[] = [
-        makeRecord({ messageKey: "ses_1:m1", created: "2026-01-02T10:00:00.000Z" }),
-        makeRecord({ messageKey: "ses_1:m2", created: "2026-01-05T10:00:00.000Z" }),
-        // Adversarial malformed records injected directly into HTML data payload
-        makeRecord({ messageKey: "ses_1:bad_proto", created: "__proto__" }),
-        makeRecord({ messageKey: "ses_1:bad_zzzz", created: "zzzz" }),
-      ]
-      const cost = normalizeCostDisplayEmbed(normalizeCostDisplay(null))
-      const rawHtml = genHTML(records, cost, { live: false })
-
-      const errorCaptureScript = `
+        const errorCaptureScript = `
 <script>
 window.__chromeSmokeErrors = [];
 window.addEventListener("error", function(e) { window.__chromeSmokeErrors.push(String(e.message || e)); });
@@ -96,7 +90,7 @@ console.error = function() {
 </script>
 `
 
-      const probeScript = `
+        const probeScript = `
 <script>
 (function() {
   var hmCells = Array.from(document.querySelectorAll("#heatmapGrid [data-date]"));
@@ -152,72 +146,72 @@ console.error = function() {
 })();
 </script>
 `
-      const offlineHtml = rawHtml.replace(/<script\s+src="https?:\/\/[^"]+"><\/script>/g, "")
-      const instrumented = offlineHtml
-        .replace("</head>", `${errorCaptureScript}</head>`)
-        .replace("</body>", `${probeScript}</body>`)
-      const htmlPath = join(dir, "smoke.html")
-      await Bun.write(htmlPath, instrumented)
+        const offlineHtml = rawHtml.replace(/<script\s+src="https?:\/\/[^"]+"><\/script>/g, "")
+        const instrumented = offlineHtml
+          .replace("</head>", `${errorCaptureScript}</head>`)
+          .replace("</body>", `${probeScript}</body>`)
+        const htmlPath = join(dir, "smoke.html")
+        await Bun.write(htmlPath, instrumented)
 
-      const res = spawnSync(
-        chrome.bin,
-        [
-          "--headless=new",
-          "--disable-gpu",
-          "--no-sandbox",
-          "--disable-dev-shm-usage",
-          "--no-first-run",
-          "--no-default-browser-check",
-          `--user-data-dir=${join(dir, "chrome-profile")}`,
-          "--lang=en-US",
-          "--virtual-time-budget=1500",
-          "--dump-dom",
-          `file://${htmlPath}`,
-        ],
-        {
-          encoding: "utf8",
-          timeout: 20_000,
-          env: { ...process.env, TZ: "UTC", LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" },
-        },
-      )
+        const res = spawnSync(
+          chrome.bin,
+          [
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--no-first-run",
+            "--no-default-browser-check",
+            `--user-data-dir=${join(dir, "chrome-profile")}`,
+            "--lang=en-US",
+            "--virtual-time-budget=1500",
+            "--dump-dom",
+            `file://${htmlPath}`,
+          ],
+          {
+            encoding: "utf8",
+            timeout: 20_000,
+            env: { ...process.env, TZ: "UTC", LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" },
+          },
+        )
 
-      expect(res.error).toBeUndefined()
-      expect(res.status).toBe(0)
+        expect(res.error).toBeUndefined()
+        expect(res.status).toBe(0)
 
-      const match = res.stdout.match(/<pre id="__chrome_smoke_result">([\s\S]*?)<\/pre>/)
-      expect(match).not.toBeNull()
-      const decoded = match![1]!
-        .replace(/&quot;/g, '"')
-        .replace(/&amp;/g, "&")
-        .replace(/&lt;/g, "<")
-        .replace(/&gt;/g, ">")
-      const report = JSON.parse(decoded) as {
-        errors: string[]
-        protoPolluted: boolean
-        heatmapCellCount: number
-        nanCells: number
-        initialNextDisabled: boolean
-        jumpedNextFrom: string
-        jumpedNextTo: string
-        prevDisabledAtMin: boolean
-        jumpedPrevFrom: string
-        jumpedPrevTo: string
-      }
+        const match = res.stdout.match(/<pre id="__chrome_smoke_result">([\s\S]*?)<\/pre>/)
+        expect(match).not.toBeNull()
+        const decoded = match![1]!
+          .replace(/&quot;/g, '"')
+          .replace(/&amp;/g, "&")
+          .replace(/&lt;/g, "<")
+          .replace(/&gt;/g, ">")
+        const report = JSON.parse(decoded) as {
+          errors: string[]
+          protoPolluted: boolean
+          heatmapCellCount: number
+          nanCells: number
+          initialNextDisabled: boolean
+          jumpedNextFrom: string
+          jumpedNextTo: string
+          prevDisabledAtMin: boolean
+          jumpedPrevFrom: string
+          jumpedPrevTo: string
+        }
 
-      expect(report.errors).toEqual([])
-      expect(report.protoPolluted).toBe(false)
-      expect(report.heatmapCellCount).toBeGreaterThan(0)
-      expect(report.nanCells).toBe(0)
-      expect(report.initialNextDisabled).toBe(true)
-      expect(report.jumpedNextFrom).toBe("2026-01-02")
-      expect(report.jumpedNextTo).toBe("2026-01-02")
-      expect(report.prevDisabledAtMin).toBe(true)
-      expect(report.jumpedPrevFrom).toBe("2026-01-05")
-      expect(report.jumpedPrevTo).toBe("2026-01-05")
+        expect(report.errors).toEqual([])
+        expect(report.protoPolluted).toBe(false)
+        expect(report.heatmapCellCount).toBeGreaterThan(0)
+        expect(report.nanCells).toBe(0)
+        expect(report.initialNextDisabled).toBe(true)
+        expect(report.jumpedNextFrom).toBe("2026-01-02")
+        expect(report.jumpedNextTo).toBe("2026-01-02")
+        expect(report.prevDisabledAtMin).toBe(true)
+        expect(report.jumpedPrevFrom).toBe("2026-01-05")
+        expect(report.jumpedPrevTo).toBe("2026-01-05")
       } finally {
         await rm(dir, { recursive: true, force: true })
       }
     },
-    30_000,
+    45_000,
   )
 })

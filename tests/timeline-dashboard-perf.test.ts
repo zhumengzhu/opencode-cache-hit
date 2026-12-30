@@ -194,6 +194,8 @@ describe("timeline-dashboard 50k scale & perf smoke", () => {
     const pending = refreshHandlers[0]!()
     expect(pending).toBeInstanceOf(Promise)
     expect(jsonDelivered).toBe(false)
+    expect(byId.get("liveStatus")?.textContent).toBe("Refreshing...")
+    expect(byId.get("btnRefresh")?.disabled).toBe(true)
     await pending
     const elapsedMs = performance.now() - t0
 
@@ -212,7 +214,7 @@ describe("timeline-dashboard 50k scale & perf smoke", () => {
     expect(elapsedMs).toBeLessThan(10_000)
   })
 
-  test("server ?since= incremental delta appends 1 record on a 20k-record log in milliseconds", async () => {
+  test("server ?since= incremental delta stays bounded on a 20k-record log", async () => {
     const dir = await mkdtemp(join(tmpdir(), "cache-hit-perf-"))
     dirs.push(dir)
     const logPath = join(dir, "timeline-2026-06-15.jsonl")
