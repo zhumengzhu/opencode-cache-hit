@@ -83,6 +83,109 @@ describe("timeline-dashboard/date-utils (pure TS)", () => {
     ).toEqual({ prev: "2026-05-30", next: "2026-06-01" })
   })
 
+  test("computeDayStepTargets keeps < enabled on All when all data dates are in the future (minDay > today)", () => {
+    for (const liveMode of [false, true]) {
+      expect(
+        computeDayStepTargets({
+          df: "2027-01-01",
+          dt: "2027-01-10",
+          fullMinDate: "2027-01-01",
+          fullMaxDate: "2027-01-10",
+          liveMode,
+          today: "2026-12-28",
+        }),
+      ).toEqual({ prev: "2027-01-10", next: null })
+
+      expect(
+        computeDayStepTargets({
+          df: "2027-01-01",
+          dt: "2027-01-05",
+          fullMinDate: "2027-01-01",
+          fullMaxDate: "2027-01-10",
+          liveMode,
+          today: "2026-12-28",
+        }),
+      ).toEqual({ prev: "2027-01-05", next: "2027-01-06" })
+
+      expect(
+        computeDayStepTargets({
+          df: "",
+          dt: "",
+          fullMinDate: "2027-01-01",
+          fullMaxDate: "2027-01-10",
+          liveMode,
+          today: "2026-12-28",
+        }),
+      ).toEqual({ prev: "2027-01-10", next: null })
+
+      expect(
+        computeDayStepTargets({
+          df: "2027-01-01",
+          dt: "2027-02-01",
+          fullMinDate: "2027-01-01",
+          fullMaxDate: "2027-01-10",
+          liveMode,
+          today: "2026-12-28",
+        }),
+      ).toEqual({ prev: "2027-01-10", next: null })
+
+      expect(
+        computeDayStepTargets({
+          df: "2027-01-05",
+          dt: "2027-01-05",
+          fullMinDate: "2027-01-05",
+          fullMaxDate: "2027-01-05",
+          liveMode,
+          today: "2026-12-28",
+        }),
+      ).toEqual({ prev: null, next: null })
+
+      expect(
+        computeDayStepTargets({
+          df: "2026-12-28",
+          dt: "2026-12-29",
+          fullMinDate: "2027-01-01",
+          fullMaxDate: "2027-01-10",
+          liveMode,
+          today: "2026-12-28",
+        }),
+      ).toEqual({ prev: null, next: "2027-01-01" })
+
+      expect(
+        computeDayStepTargets({
+          df: "2026-12-28",
+          dt: "2026-12-30",
+          fullMinDate: "2026-12-28",
+          fullMaxDate: "2026-12-30",
+          liveMode,
+          today: "2026-12-28",
+        }),
+      ).toEqual({ prev: "2026-12-30", next: null })
+
+      expect(
+        computeDayStepTargets({
+          df: "2026-12-28",
+          dt: "2026-12-28",
+          fullMinDate: "2026-12-28",
+          fullMaxDate: "2026-12-30",
+          liveMode,
+          today: "2026-12-28",
+        }),
+      ).toEqual({ prev: null, next: "2026-12-29" })
+
+      expect(
+        computeDayStepTargets({
+          df: "2026-12-28",
+          dt: "2026-12-28",
+          fullMinDate: "2027-01-01",
+          fullMaxDate: "2027-01-10",
+          liveMode,
+          today: "2026-12-28",
+        }),
+      ).toEqual({ prev: null, next: "2027-01-01" })
+    }
+  })
+
   test("computeHeatmapAnchorEnd anchors static exports to fullMaxDate and recent live exports to today", () => {
     expect(
       computeHeatmapAnchorEnd({

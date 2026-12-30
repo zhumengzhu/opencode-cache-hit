@@ -71,12 +71,15 @@ export function computeDayStepTargets(opts: {
       : fullMaxDate
   if (!minDay || !maxDay) return { prev: null, next: null }
 
-  let prev: string | null =
-    df && dt && df === dt
-      ? shiftDateStr(df, -1)
-      : dt && dt < today
-        ? dt
-        : shiftDateStr(today, -1)
+  let prev: string | null
+  if (df && dt && df === dt) {
+    prev = shiftDateStr(df, -1)
+  } else if (dt && dt < today) {
+    prev = dt
+  } else {
+    const yesterday = shiftDateStr(today, -1)
+    prev = yesterday < minDay ? dt || maxDay : yesterday
+  }
   if (prev > maxDay) prev = maxDay
   if (prev < minDay) prev = null
 
