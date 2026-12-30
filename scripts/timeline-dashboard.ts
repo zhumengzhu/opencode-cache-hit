@@ -2067,13 +2067,13 @@ if (LIVE_MODE) {
   }
 
   function fetchLiveData() {
-    if (liveInFlight) return
+    if (liveInFlight) return Promise.resolve()
     liveInFlight = true
     if (btnRefresh) btnRefresh.disabled = true
     if (liveStatus) liveStatus.textContent = "Refreshing..."
     var url = lastCursor ? "/api/data?since=" + encodeURIComponent(lastCursor) : "/api/data"
     var headers = lastEtag ? { "If-None-Match": lastEtag } : {}
-    Promise.resolve(fetch(url, { headers: headers, cache: "no-store" }))
+    return Promise.resolve(fetch(url, { headers: headers, cache: "no-store" }))
       .then(function(res){
         if (res.status === 304) {
           setLastUpdated()
