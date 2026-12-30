@@ -7,19 +7,26 @@ import { genHTML } from "../scripts/timeline-dashboard.ts"
 import { normalizeCostDisplay, normalizeCostDisplayEmbed } from "../src/format-cost.ts"
 import type { LlmCallRecord } from "../src/timeline/types.ts"
 
-function findChrome(): string | null {
-  for (const cmd of ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser"]) {
+function findChrome(): { bin: string; error: null } | { bin: null; error: string } {
+  const candidates = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser"]
+  const reasons: string[] = []
+  for (const cmd of candidates) {
     const res = spawnSync("which", [cmd], { encoding: "utf8" })
     const bin = res.status === 0 ? res.stdout.trim() : ""
-    if (!bin) continue
+    if (!bin) {
+      reasons.push(`${cmd}: not found`)
+      continue
+    }
     // Verify the binary is actually executable in this environment (not blocked by a sandbox)
     const probe = spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 15_000 })
-    if (probe.status === 0) return bin
+    if (probe.status === 0) return { bin, error: null }
+    const detail = probe.error?.message ?? probe.signal ?? `exit ${probe.status}`
+    reasons.push(`${cmd} (${bin}): --version failed (${detail})`)
   }
-  return null
+  return { bin: null, error: reasons.join("; ") }
 }
 
-const CHROME_BIN = process.env.RUN_CHROME_SMOKE === "1" ? findChrome() : null
+const RUN_CHROME_SMOKE = process.env.RUN_CHROME_SMOKE === "1"
 const dirs: string[] = []
 
 afterAll(async () => {
@@ -55,9 +62,13 @@ function makeRecord(over: Partial<LlmCallRecord>): LlmCallRecord {
 }
 
 describe("timeline-dashboard headless Chrome smoke", () => {
-  test.skipIf(!CHROME_BIN)(
+  test.skipIf(!RUN_CHROME_SMOKE)(
     "renders real DOM without errors, resists __proto__/malformed dates, and enforces stepper boundaries",
     async () => {
+      const chrome = findChrome()
+      if (!chrome.bin) {
+        throw new Error(`RUN_CHROME_SMOKE=1 requires a working Chrome/Chromium binary: ${chrome.error}`)
+      }
       const dir = await mkdtemp(join(tmpdir(), "cache-hit-chrome-smoke-"))
       dirs.push(dir)
       try {
@@ -149,7 +160,7 @@ console.error = function() {
       await Bun.write(htmlPath, instrumented)
 
       const res = spawnSync(
-        CHROME_BIN!,
+        chrome.bin,
         [
           "--headless=new",
           "--disable-gpu",

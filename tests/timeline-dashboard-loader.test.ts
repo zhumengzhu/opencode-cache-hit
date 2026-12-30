@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
-import { expandPattern, genHTML, isValidRecord, loadRecords, injectDynamicCosts, loadOpencodeProviders } from "../scripts/timeline-dashboard.ts"
+import { expandPattern, genHTML, isValidDayStr, isValidRecord, loadRecords, injectDynamicCosts, loadOpencodeProviders } from "../scripts/timeline-dashboard.ts"
 import { DEFAULT_SCHEDULE } from "../src/dynamic-pricing/types.ts"
 
 const dirs: string[] = []
@@ -217,6 +217,28 @@ describe("contextTokens in timeline dashboard", () => {
     expect(isValidRecord(JSON.parse(rec({ created: "2026-01-01 " })))).toBe(false)
     expect(isValidRecord(JSON.parse(rec({ created: "2026-01-01 12:00:00" })))).toBe(false)
     expect(isValidRecord(JSON.parse(rec({ created: "2023-12-31T23:59:59Z" })))).toBe(false)
+  })
+
+  test("isValidDayStr enforces exact calendar dates including leap days", () => {
+    for (const bad of [
+      "",
+      "zzzz",
+      "__proto__",
+      "constructor",
+      "prototype",
+      "2026-00-10",
+      "2026-13-01",
+      "2026-02-29",
+      "2026-02-31",
+      "2026-04-31",
+      "2026-6-1",
+      "2026-06-01 ",
+      " 2026-06-01",
+    ]) {
+      expect(isValidDayStr(bad)).toBe(false)
+    }
+    expect(isValidDayStr("2024-02-29")).toBe(true)
+    expect(isValidDayStr("2026-12-31")).toBe(true)
   })
 
   test("EXPAND_FIELDS includes contextTokens in generated dashboard HTML", () => {
