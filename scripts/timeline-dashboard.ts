@@ -656,7 +656,7 @@ tr:hover td{background:#1c2128}
 
 <div class="model-mix">
   <div class="model-mix-head">
-    <span class="model-mix-title">Model Mix <span class="tip-trigger" data-tip="Share of total tokens per model. Total tokens = input + output + cache read + cache write, matching the Total Tokens card." style="font-size:11px;color:#8b949e;cursor:help"><span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid #8b949e;border-radius:50%;font-size:10px;font-weight:700;line-height:1;color:#8b949e;font-style:normal;margin-right:1px">!</span></span></span>
+    <span class="model-mix-title">Model Mix <span class="tip-trigger" data-tip="Share of total tokens per model. Total tokens = input + output + reasoning + cache read + cache write, matching the Total Tokens card." style="font-size:11px;color:#8b949e;cursor:help"><span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid #8b949e;border-radius:50%;font-size:10px;font-weight:700;line-height:1;color:#8b949e;font-style:normal;margin-right:1px">!</span></span></span>
     <span class="model-mix-meta" id="modelMixMeta"></span>
   </div>
   <div class="mx-rows" id="modelMixRows"></div>
@@ -664,7 +664,7 @@ tr:hover td{background:#1c2128}
 
 <div class="chart-wrap">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-    <span style="font-size:14px;font-weight:500">Token Volume <span class="tip-trigger" data-tip="Input=cache miss tokens | Cache Read=cache hit tokens | Output=generated tokens | Cache Write=tokens written to cache" style="font-size:11px;color:#8b949e;cursor:help"><span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid #8b949e;border-radius:50%;font-size:10px;font-weight:700;line-height:1;color:#8b949e;font-style:normal;margin-right:1px">!</span></span></span>
+    <span style="font-size:14px;font-weight:500">Token Volume <span class="tip-trigger" data-tip="Input=cache miss tokens | Cache Read=cache hit tokens | Output=generated + reasoning tokens | Cache Write=tokens written to cache" style="font-size:11px;color:#8b949e;cursor:help"><span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid #8b949e;border-radius:50%;font-size:10px;font-weight:700;line-height:1;color:#8b949e;font-style:normal;margin-right:1px">!</span></span></span>
     <label style="font-size:12px;color:#8b949e">
       <input type="checkbox" id="toggleStack" checked> Stacked
     </label>
@@ -682,7 +682,7 @@ tr:hover td{background:#1c2128}
   <canvas id="chartDuration"></canvas>
 </div>
 
-<h2>Session Summary <span class="tip-trigger" data-tip="Aggregated stats grouped by rootSessionId (one row per unique session)" style="font-size:11px;color:#8b949e;cursor:help"><span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid #8b949e;border-radius:50%;font-size:10px;font-weight:700;line-height:1;color:#8b949e;font-style:normal;margin-right:1px">!</span></span></h2>
+<h2>Session Summary <span class="tip-trigger" data-tip="Aggregated stats grouped by rootSessionId (one row per unique session). Total Tokens and Output include reasoning tokens." style="font-size:11px;color:#8b949e;cursor:help"><span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid #8b949e;border-radius:50%;font-size:10px;font-weight:700;line-height:1;color:#8b949e;font-style:normal;margin-right:1px">!</span></span></h2>
 <div class="table-wrap">
   <table id="sessionTable">
     <thead><tr>
@@ -826,7 +826,7 @@ function buildChartSeries(data) {
     for (var k = start; k < end; k++) {
       var item = sorted[k]
       sIn += item.input
-      sOut += item.output
+      sOut += outputTokens(item)
       sCr += item.cacheRead
       sCw += item.cacheWrite
       sCost += convertCost(costOf(item))
@@ -863,8 +863,8 @@ function scopePillClass(scope) {
 }
 
 function renderSummary(data) {
-  var ti = 0, to = 0, tcr = 0, tcw = 0, tc = 0, tt = 0, dyn = 0
-  data.forEach(function(r){ ti+=r.input; to+=r.output; tcr+=r.cacheRead; tcw+=r.cacheWrite; tt+=totalTokens(r); tc+=costOf(r); if (r.dynCost != null) dyn++ })
+  var ti = 0, to = 0, tr = 0, tcr = 0, tcw = 0, tc = 0, tt = 0, dyn = 0
+  data.forEach(function(r){ ti+=r.input; to+=r.output; tr+=reasoningTokens(r); tcr+=r.cacheRead; tcw+=r.cacheWrite; tt+=totalTokens(r); tc+=costOf(r); if (r.dynCost != null) dyn++ })
   var hits = hitValues(data)
   var avg = hits.length ? hits.reduce(function(s,h){return s+h},0)/hits.length : 0
   var sessions = [...new Set(data.map(function(r){return r.rootSessionId}).filter(Boolean))].length
@@ -872,7 +872,7 @@ function renderSummary(data) {
   var cards = [
     {l:"Records", v:data.length, s:sessions+" sessions"},
     {l:"Total Tokens", v:fmtTokensShort(tt), s:"In "+fmtTokensShort(ti)},
-    {l:"Total Input", v:ti.toLocaleString(), s:"Out "+to.toLocaleString()},
+    {l:"Total Input", v:ti.toLocaleString(), s:"Out "+(to+tr).toLocaleString()+(tr>0?" (rsn "+tr.toLocaleString()+")":"")},
     {l:"Cache Read", v:tcr.toLocaleString(), s:"Write "+tcw.toLocaleString()},
     {l:"Avg Hit Rate", v:hits.length?avg.toFixed(1)+"%":"-", s:hits.length+" plottable calls", c:hits.length?cls:""},
     {l:"Total Cost", v:(dyn>0?"\u2248":"")+fmtCost(tc), s:COST_DISPLAY.costUnit !== COST_DISPLAY.currency ? "raw "+COST_DISPLAY.costUnit+" in JSONL" : ""},
@@ -887,7 +887,9 @@ function renderSummary(data) {
    keeps the same color as filters or live data change. */
 var MODEL_COLORS = ["#58a6ff","#3fb950","#d29922","#a371f7","#f85149","#39c5cf","#db61a2","#e3b341","#7ee787","#ff7b72"]
 
-function totalTokens(r) { return r.input + r.output + r.cacheRead + r.cacheWrite }
+function reasoningTokens(r) { return Number.isFinite(r.reasoning) && r.reasoning > 0 ? r.reasoning : 0 }
+function outputTokens(r) { return r.output + reasoningTokens(r) }
+function totalTokens(r) { return r.input + outputTokens(r) + r.cacheRead + r.cacheWrite }
 
 function fmtTokensShort(n) {
   if (n >= 1e9) return (n/1e9).toFixed(2)+"B"
@@ -1603,7 +1605,7 @@ function renderSessionTable(data) {
     var models = [...new Set(rd.map(function(r){return r.modelId}).filter(Boolean))]
     var scope = sessionScopeLabel(rd)
     var avg = hits.length ? hits.reduce(function(s,h){return s+h},0)/hits.length : 0
-    var totalT = rd.reduce(function(s,r){return s+r.input+r.output+r.cacheRead+r.cacheWrite},0)
+    var totalT = rd.reduce(function(s,r){return s+totalTokens(r)},0)
     var ttfts = rd.filter(function(r){return r.ttftMs != null && r.ttftMs > 0}).map(function(r){return r.ttftMs})
     var ttps = rd.filter(function(r){return r.tps != null && r.tps > 0}).map(function(r){return r.tps})
     var tpots = rd.filter(function(r){return r.tpot != null && r.tpot > 0}).map(function(r){return r.tpot})
@@ -1612,6 +1614,7 @@ function renderSessionTable(data) {
       calls:rd.length, totalT:totalT,
       ti:rd.reduce(function(s,r){return s+r.input},0),
       to:rd.reduce(function(s,r){return s+r.output},0),
+      tr:rd.reduce(function(s,r){return s+reasoningTokens(r)},0),
       tcr:rd.reduce(function(s,r){return s+r.cacheRead},0),
       avg:avg, cost:rd.reduce(function(s,r){return s+costOf(r)},0), dynUsed:rd.some(function(r){return r.dynCost != null}),
       avgTtft: ttfts.length ? ttfts.reduce(function(s,v){return s+v},0)/ttfts.length : null,
@@ -1626,7 +1629,7 @@ function renderSessionTable(data) {
     return '<tr><td style="max-width:180px;overflow:hidden;text-overflow:ellipsis" title="'+esc(r.id)+'">'+esc(shortSession(r.id))+
       '</td><td><span class="pill pill-model">'+esc(r.model)+'</span></td><td><span class="pill '+scopePillClass(r.scope)+'">'+esc(r.scope)+
       '</span></td><td class="num">'+r.calls+'</td><td class="num">'+(r.totalT/1e6).toFixed(2)+'M</td><td class="num">'+r.ti.toLocaleString()+
-      '</td><td class="num">'+r.to.toLocaleString()+'</td><td class="num">'+r.tcr.toLocaleString()+
+      '</td><td class="num"'+(r.tr>0?' title="output '+r.to.toLocaleString()+' + reasoning '+r.tr.toLocaleString()+'"':'')+'>'+(r.to+r.tr).toLocaleString()+'</td><td class="num">'+r.tcr.toLocaleString()+
       '</td><td class="num '+cls(r.avg)+'">'+r.avg.toFixed(1)+'%</td><td class="num">'+(r.dynUsed?"\u2248":"")+fmtCost(r.cost)+
       '</td><td class="num">'+fmtTtft(r.avgTtft)+'</td><td class="num">'+fmtTps(r.avgTps)+
       '</td><td class="num">'+fmtTpot(r.avgTpot)+

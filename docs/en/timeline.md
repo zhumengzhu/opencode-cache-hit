@@ -339,7 +339,7 @@ The dashboard's Per-Call table shows a **Producer** column and filter, so record
 
 The summary area also includes an **Activity Heatmap** panel (between the filter panel and **Model Mix**) showing a 53-week GitHub-style calendar grid with a **Tokens / Calls / Cost / Hit %** switcher; it follows facet and search filters, dims dates outside the active date range, and filters to a single day on cell click (click again to restore `All`).
 
-The **Model Mix** panel below it ranks models by share of total tokens (input + output + cache read + cache write), with a bar, percentage, and compact token count per model; it follows the active filters.
+The **Model Mix** panel below it ranks models by share of total tokens (input + output + reasoning + cache read + cache write), with a bar, percentage, and compact token count per model; it follows the active filters.
 
 ### Phase 2 — sidebar Timeline section (planned)
 
