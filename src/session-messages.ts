@@ -1,10 +1,14 @@
 import type { AssistantMessage, TuiApi } from "./types.ts"
 import { validContextTokens } from "./context-tokens.ts"
 import {
+  hasMessageUsage,
+  isCompletedTokenlessReplay,
   isInteractiveAssistantMessage,
   messageHasNonInputUsage,
   messageHasUsage as messageUsesUsage,
 } from "./stats.ts"
+
+export { hasMessageUsage } from "./stats.ts"
 
 /** Requested history size; the API has no total-count field, so keep it well above the TUI mirror cap. */
 export const SESSION_MESSAGE_LIMIT = 10_000
@@ -36,7 +40,12 @@ export type StickySessionState = {
 
 export type StickyHistoryStore = Map<string, StickySessionState>
 
-type StickyLimits = { maxSessions?: number; maxMessages?: number }
+type StickyLimits = {
+  maxSessions?: number
+  maxMessages?: number
+  /** Optional disk-rehydrated messages merged as confirmed (`pending: false`) without resurrecting deletions on complete snapshots. */
+  backfill?: readonly AssistantMessage[]
+}
 
 function publishSession(
   store: StickyHistoryStore,
@@ -83,7 +92,7 @@ function compareMessageEvidence(a: AssistantMessage, b: AssistantMessage): numbe
 function messageIdentity(msg: AssistantMessage): string {
   const id = msg.id ?? msg.messageID
   if (id) return id
-  return `${msg.time?.created ?? ""}|${msg.modelID ?? ""}|${msg.providerID ?? ""}|${msg.agent ?? ""}`
+  return `${msg.time?.created ?? ""}|${msg.modelID ?? ""}|${msg.providerID ?? ""}`
 }
 
 function chooseLiveMessage(
@@ -139,11 +148,6 @@ function enforceMessageLimit(session: StickySessionState, maxMessages: number): 
   for (let i = 0; i < entries.length - maxMessages; i++) {
     session.entries.delete(entries[i][0])
   }
-}
-
-/** True when at least one interactive assistant message carries non-zero token or cost usage. */
-export function hasMessageUsage(messages: readonly AssistantMessage[]): boolean {
-  return messages.some(messageUsesUsage)
 }
 
 export function mergeHistoryMessage(
@@ -234,20 +238,67 @@ export function reconcileStickyHistory(
     removed: new Set(existing?.removed ?? []),
   }
   const visibleLoaded = loaded.filter((row) => !session.removed.has(messageIdentity(row)))
+  const backfillByKey = new Map<string, AssistantMessage>()
+  for (const row of limits.backfill ?? []) {
+    if (row.role !== "assistant" || !isInteractiveAssistantMessage(row) || !messageIsStickyWorthy(row)) {
+      continue
+    }
+    const key = messageIdentity(row)
+    if (session.removed.has(key)) continue
+    const prev = backfillByKey.get(key)
+    backfillByKey.set(key, prev ? chooseSnapshotMessage(prev, row) : row)
+  }
+
+  // Enrich loaded rows from timeline backfill first so tokenless server rows
+  // gain disk usage before stub filtering and never outrank mature rows.
+  const enrichedLoaded = visibleLoaded.map((row) => {
+    const key = messageIdentity(row)
+    const diskRow = backfillByKey.get(key)
+    if (!diskRow) return row
+    const existing = session.entries.get(key)
+    // Prefer richer disk facts over tokenless server rows; if an in-memory row
+    // already holds equal evidence, let step below preserve live ties.
+    const merged = chooseSnapshotMessage(row, diskRow)
+    return existing && compareMessageEvidence(existing.message, merged) >= 0 && messageTimestamp(existing.message) >= messageTimestamp(merged)
+      ? row
+      : merged
+  })
+
+  // When a complete snapshot still holds unmatched completed tokenless replay rows
+  // or only unmatched input-only context stubs (e.g. ACP `msg_rep_a_*` synthetic IDs
+  // that do not match persisted live `msg_*` timeline IDs or cached entries), retain
+  // unmatched disk backfill rows. Normal complete snapshots still prune offline deletes.
+  const resolvedRow = (row: AssistantMessage): AssistantMessage => {
+    const entry = session.entries.get(messageIdentity(row))
+    return entry ? chooseSnapshotMessage(row, entry.message) : row
+  }
+  const hasUnmatchedReplay =
+    enrichedLoaded.some((row) => isCompletedTokenlessReplay(resolvedRow(row))) ||
+    (enrichedLoaded.some((row) => isInputOnlyMessage(resolvedRow(row))) &&
+      !enrichedLoaded.some((row) => messageHasNonInputUsage(resolvedRow(row))))
+  const allowUnmatchedBackfill = !complete || hasUnmatchedReplay
+
   const rawLoadedByKey = new Map<string, AssistantMessage>()
-  for (const row of visibleLoaded) rawLoadedByKey.set(messageIdentity(row), row)
+  for (const row of enrichedLoaded) rawLoadedByKey.set(messageIdentity(row), row)
   let newestMatureTime = [...session.entries.entries()].reduce((latest, [key, entry]) => {
     if (!messageHasNonInputUsage(entry.message)) return latest
     if (!entry.pending && !rawLoadedByKey.has(key)) return latest
     return Math.max(latest, messageTimestamp(entry.message))
   }, -Infinity)
-  for (const row of visibleLoaded) {
+  for (const row of enrichedLoaded) {
     if (messageHasNonInputUsage(row)) {
       newestMatureTime = Math.max(newestMatureTime, messageTimestamp(row))
     }
   }
+  if (allowUnmatchedBackfill) {
+    for (const [key, diskRow] of backfillByKey) {
+      if (!rawLoadedByKey.has(key) && messageHasNonInputUsage(diskRow)) {
+        newestMatureTime = Math.max(newestMatureTime, messageTimestamp(diskRow))
+      }
+    }
+  }
 
-  const accepted = visibleLoaded.filter((row) => {
+  const accepted = enrichedLoaded.filter((row) => {
     if (!isInputOnlyMessage(row) || newestMatureTime === -Infinity) return true
     if (messageTimestamp(row) <= newestMatureTime) return true
     // A known id is not a replay stub: let the normal same-id comparison keep
@@ -280,6 +331,25 @@ export function reconcileStickyHistory(
     if (!messageIsStickyWorthy(row)) continue
     const key = messageIdentity(row)
     if (!session.entries.has(key)) session.entries.set(key, { message: row, pending: false })
+  }
+
+  if (allowUnmatchedBackfill) {
+    // Incomplete snapshots (capped direct pages or mirror fallbacks) and complete
+    // snapshots carrying unmatched tokenless/input-only replay rows retain disk-only
+    // rows absent from `loaded`, confirmed as `pending: false` so a subsequent
+    // non-replay complete snapshot can still prune offline deletions.
+    for (const [key, diskRow] of backfillByKey) {
+      if (loadedByKey.has(key)) continue
+      const existing = session.entries.get(key)
+      if (existing) {
+        const chosen = chooseSnapshotMessage(existing.message, diskRow)
+        output.set(key, chosen)
+        session.entries.set(key, { message: chosen, pending: existing.pending })
+      } else {
+        output.set(key, diskRow)
+        session.entries.set(key, { message: diskRow, pending: false })
+      }
+    }
   }
 
   enforceMessageLimit(session, limits.maxMessages ?? STICKY_MESSAGE_LIMIT)

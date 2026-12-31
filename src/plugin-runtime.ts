@@ -6,14 +6,18 @@ import { loadPluginConfig } from "./load-config.ts"
 import {
   invalidateStickyHistory,
   invalidateStickyMessage,
+  isCompleteDirectHistory,
   messageIsStickyWorthy,
+  previewStickyHistory,
+  reconcileStickyHistory,
   recordLiveStickyMessage,
-  STICKY_SESSION_LIMIT,
+  type SessionMessageLoadResult,
   type StickyHistoryStore,
 } from "./session-messages.ts"
+import { summarizeHistoryUsage } from "./stats.ts"
 import { createTimelineCollector } from "./timeline/collector.ts"
-import { readTimelineSessionMessages } from "./timeline/reader.ts"
-import { resolveTimelineDir } from "./timeline/writer.ts"
+import { resolveTimelineDir } from "./timeline/files.ts"
+import { createTimelineReader } from "./timeline/reader.ts"
 import { createToolTimingTracker } from "./tool-timing.ts"
 import type { AssistantMessage, TuiApi } from "./types.ts"
 
@@ -23,6 +27,11 @@ export type SessionBinding = {
   getConfig: () => PluginConfig
 }
 
+export type ReconcileHistoryOptions = {
+  mainHasStats?: boolean
+  isStale?: () => boolean
+}
+
 export type PluginRuntime = {
   readonly stickyStore: StickyHistoryStore
   readonly firstPartTracker: FirstPartTimeTracker
@@ -30,9 +39,31 @@ export type PluginRuntime = {
   seedTtftFromParts: (msg: AssistantMessage) => void
   sampleStream: (messageID: string) => void
   bindSession: (binding: SessionBinding) => () => void
-  rehydrateSession: (sid: string) => Promise<boolean>
+  previewSessionHistory: (sid: string, mirror: readonly AssistantMessage[]) => AssistantMessage[]
+  reconcileSessionHistory: (
+    sid: string,
+    result: SessionMessageLoadResult,
+    opts?: ReconcileHistoryOptions,
+  ) => Promise<AssistantMessage[] | null>
   onFirstPart: (cb: () => void) => () => void
   dispose: () => void
+}
+
+/**
+ * Determine whether a loaded session history may benefit from disk timeline
+ * backfill: skips brand-new empty sessions and normal sessions whose turns
+ * already carry non-input usage without tokenless completed replay rows.
+ */
+export function needsTimelineRehydration(
+  result: SessionMessageLoadResult,
+  mainHasStats: boolean,
+): boolean {
+  if (result.messages.length === 0 && isCompleteDirectHistory(result) && !mainHasStats) {
+    return false
+  }
+  const summary = summarizeHistoryUsage(result.messages)
+  if (!summary.hasNonInputUsage) return true
+  return summary.hasCompletedTokenlessReplay
 }
 
 /**
@@ -49,9 +80,10 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
   let disposed = false
   const firstPartListeners = new Set<() => void>()
   const stickyStore: StickyHistoryStore = new Map()
-  const hydratedDirsBySession = new Map<string, Set<string>>()
-  const deletedSessionEpochs = new Map<string, number>()
-  const rehydrating = new Map<string, Map<string, Promise<boolean>>>()
+  // Tracks only currently suspended disk-rehydration calls so mid-scan `session-deleted`
+  // or `dispose` cancels in-flight writes without keeping unbounded per-session state.
+  const activeLoads = new Map<string, Array<{ cancelled: boolean }>>()
+  const timelineReader = createTimelineReader()
 
   const firstPartTracker = createFirstPartTimeTracker()
   const toolTiming = createToolTimingTracker({
@@ -117,17 +149,6 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
     }
   }
 
-  const recordStickyWithEviction = (sid: string, msg: AssistantMessage) => {
-    const oldest =
-      stickyStore.size >= STICKY_SESSION_LIMIT && !stickyStore.has(sid)
-        ? stickyStore.keys().next().value
-        : undefined
-    recordLiveStickyMessage(stickyStore, sid, msg)
-    if (oldest !== undefined && !stickyStore.has(oldest)) {
-      hydratedDirsBySession.delete(oldest)
-    }
-  }
-
   const unsubMessage = api.event.on("message", (event) => {
     const msg = event.info
     const sid = msg.sessionID
@@ -143,7 +164,7 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
     }
     if (!sid) return
     if (msg.role === "assistant") {
-      recordStickyWithEviction(sid, msg)
+      recordLiveStickyMessage(stickyStore, sid, msg)
     }
     timeline.handleMessage(sid, msg)
     if (msg.role === "assistant" && msg.time?.completed) {
@@ -158,8 +179,10 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
 
   const unsubDeleted = api.event.on("session-deleted", (event) => {
     invalidateStickyHistory(stickyStore, event.sessionID)
-    hydratedDirsBySession.delete(event.sessionID)
-    deletedSessionEpochs.set(event.sessionID, (deletedSessionEpochs.get(event.sessionID) ?? 0) + 1)
+    const inflight = activeLoads.get(event.sessionID)
+    if (inflight) {
+      for (const token of inflight) token.cancelled = true
+    }
   })
 
   const unsubRemoved = api.event.on("message-removed", (event) => {
@@ -195,58 +218,54 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
     recordPart(event.messageID, event.field, at, "tui")
   })
 
-  const markHydrated = (sid: string, logsDir: string) => {
-    const dirs = hydratedDirsBySession.get(sid) ?? new Set<string>()
-    dirs.add(logsDir)
-    hydratedDirsBySession.delete(sid)
-    hydratedDirsBySession.set(sid, dirs)
-    while (hydratedDirsBySession.size > STICKY_SESSION_LIMIT) {
-      const oldest = hydratedDirsBySession.keys().next().value
-      if (oldest === undefined) break
-      hydratedDirsBySession.delete(oldest)
-    }
-  }
+  const previewSessionHistory = (
+    sid: string,
+    mirror: readonly AssistantMessage[],
+  ): AssistantMessage[] => (sid ? previewStickyHistory(stickyStore, sid, mirror) : [])
 
-  const rehydrateSession = (sid: string): Promise<boolean> => {
+  const reconcileSessionHistory = async (
+    sid: string,
+    result: SessionMessageLoadResult,
+    opts?: ReconcileHistoryOptions,
+  ): Promise<AssistantMessage[] | null> => {
+    if (disposed || opts?.isStale?.()) return null
+    if (!sid) return result.messages
+
     const timelineCfg = currentConfig().timeline
-    if (disposed || !sid || !timelineCfg.enabled) return Promise.resolve(false)
-    const logsDir = resolveTimelineDir(timelineCfg)
-    if (hydratedDirsBySession.get(sid)?.has(logsDir)) return Promise.resolve(false)
-    const dirInflight = rehydrating.get(logsDir)
-    const inflight = dirInflight?.get(sid)
-    if (inflight) return inflight
+    const complete = isCompleteDirectHistory(result)
+    let backfill: AssistantMessage[] | undefined
 
-    const startEpoch = deletedSessionEpochs.get(sid) ?? 0
-    const task = (async () => {
-      const result = await readTimelineSessionMessages({ logsDir, sessionId: sid })
-      if (disposed || (deletedSessionEpochs.get(sid) ?? 0) !== startEpoch) return false
-      if (!result.hadError) markHydrated(sid, logsDir)
-      let appliedTtft = false
-      for (const pt of result.firstPartTimes) {
-        // Avoid letting legacy rows without ttftSource coerce to "sdk" and overwrite a live "tui" timestamp.
-        if (pt.source === undefined && firstPartTracker.get().has(pt.messageId)) continue
-        if (firstPartTracker.handlePart(pt.messageId, "text", pt.startTime, pt.source)) {
-          appliedTtft = true
+    if (timelineCfg.enabled && needsTimelineRehydration(result, opts?.mainHasStats ?? false)) {
+      const logsDir = resolveTimelineDir(timelineCfg)
+      const token = { cancelled: false }
+      const list = activeLoads.get(sid) ?? []
+      list.push(token)
+      activeLoads.set(sid, list)
+
+      try {
+        const disk = await timelineReader.readSession(logsDir, sid)
+        if (disposed || token.cancelled || opts?.isStale?.()) return null
+        let appliedTtft = false
+        for (const pt of disk.firstPartTimes) {
+          if (firstPartTracker.seed(pt.messageId, pt.startTime, pt.source)) {
+            appliedTtft = true
+          }
+        }
+        if (appliedTtft) notifyFirstPart()
+        const worthy = disk.messages.filter(messageIsStickyWorthy)
+        if (worthy.length > 0) backfill = worthy
+      } finally {
+        const cur = activeLoads.get(sid)
+        if (cur) {
+          const remaining = cur.filter((t) => t !== token)
+          if (remaining.length > 0) activeLoads.set(sid, remaining)
+          else activeLoads.delete(sid)
         }
       }
-      const diskUsage = result.messages.filter(messageIsStickyWorthy)
-      if (diskUsage.length === 0) return appliedTtft
-      // recordLiveStickyMessage respects removal tombstones and lets richer live rows win.
-      for (const msg of diskUsage) {
-        recordStickyWithEviction(sid, msg)
-      }
-      return true
-    })().finally(() => {
-      const bucket = rehydrating.get(logsDir)
-      if (bucket?.get(sid) === task) {
-        bucket.delete(sid)
-        if (bucket.size === 0) rehydrating.delete(logsDir)
-      }
-    })
-    const bucket = dirInflight ?? new Map<string, Promise<boolean>>()
-    bucket.set(sid, task)
-    rehydrating.set(logsDir, bucket)
-    return task
+    }
+
+    if (disposed || opts?.isStale?.()) return null
+    return reconcileStickyHistory(stickyStore, sid, result.messages, complete, { backfill })
   }
 
   return {
@@ -255,7 +274,8 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
     instantSpeed,
     seedTtftFromParts,
     sampleStream,
-    rehydrateSession,
+    previewSessionHistory,
+    reconcileSessionHistory,
     bindSession: (binding) => {
       activeBinding = binding
       return () => {
@@ -268,14 +288,17 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
     },
     dispose: () => {
       disposed = true
+      for (const tokens of activeLoads.values()) {
+        for (const token of tokens) token.cancelled = true
+      }
+      activeLoads.clear()
+      timelineReader.clear()
       unsubMessage()
       unsubDeleted()
       unsubRemoved()
       unsubPart()
       unsubDelta()
       firstPartListeners.clear()
-      hydratedDirsBySession.clear()
-      rehydrating.clear()
       firstPartTracker.dispose()
       toolTiming.dispose()
       itlTracker.reset()

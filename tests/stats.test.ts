@@ -12,6 +12,9 @@ import {
   aggregateSubAgents,
   withModelFallback,
   reconcileMainSessionSnapshot,
+  summarizeHistoryUsage,
+  isInputOnlyContextStub,
+  isCompletedTokenlessReplay,
   contextOccupancy,
   latestContextTokens,
 } from "../src/stats.ts"
@@ -97,13 +100,13 @@ describe("reconcileMainSessionSnapshot", () => {
 
   test("uses complete message totals when the session aggregate is stale in any additive field", () => {
     const staleCost = { ...emptySessionSnapshot(), input: 500, cost: 0 }
-    expect(reconcileMainSessionSnapshot(staleCost, messageTotals).cost).toBe(0.25)
+    expect(reconcileMainSessionSnapshot(staleCost, messageTotals, []).cost).toBe(0.25)
 
     const staleReasoning = { ...emptySessionSnapshot(), reasoning: 1, cost: 1 }
-    expect(reconcileMainSessionSnapshot(staleReasoning, messageTotals).reasoning).toBe(5)
+    expect(reconcileMainSessionSnapshot(staleReasoning, messageTotals, []).reasoning).toBe(5)
 
     const staleWrite = { ...emptySessionSnapshot(), cacheWrite: 1, cost: 1 }
-    expect(reconcileMainSessionSnapshot(staleWrite, messageTotals).cacheWrite).toBe(10)
+    expect(reconcileMainSessionSnapshot(staleWrite, messageTotals, []).cacheWrite).toBe(10)
   })
 
   test("keeps the base when it dominates even an incomplete message subset", () => {
@@ -116,13 +119,13 @@ describe("reconcileMainSessionSnapshot", () => {
       cacheWrite: 10,
       cost: 0.25,
     }
-    expect(reconcileMainSessionSnapshot(completeBase, messageTotals)).toBe(completeBase)
+    expect(reconcileMainSessionSnapshot(completeBase, messageTotals, [])).toBe(completeBase)
     const staleBase = { ...emptySessionSnapshot(), input: 1 }
-    expect(reconcileMainSessionSnapshot(staleBase, messageTotals)).toEqual(messageTotals)
+    expect(reconcileMainSessionSnapshot(staleBase, messageTotals, [])).toEqual(messageTotals)
   })
 
   test("uses message totals when session.get has no stats yet", () => {
-    expect(reconcileMainSessionSnapshot(emptySessionSnapshot(), messageTotals)).toBe(messageTotals)
+    expect(reconcileMainSessionSnapshot(emptySessionSnapshot(), messageTotals, [])).toBe(messageTotals)
   })
 
   test("prefers billing-shaped message totals over a context-only session base with lower output/cache", () => {
@@ -144,7 +147,56 @@ describe("reconcileMainSessionSnapshot", () => {
       cacheWrite: 0,
       cost: 0.24,
     }
-    expect(reconcileMainSessionSnapshot(contextBase, billingMessages)).toBe(billingMessages)
+    expect(reconcileMainSessionSnapshot(contextBase, billingMessages, [])).toBe(billingMessages)
+  })
+
+  test("preserves legitimate cost:0 input-only usage before messages load or on free models", () => {
+    const freeInputBase = {
+      ...emptySessionSnapshot(),
+      input: 15_000,
+      cost: 0,
+    }
+    expect(reconcileMainSessionSnapshot(freeInputBase, emptySessionSnapshot(), [])).toBe(freeInputBase)
+    expect(
+      reconcileMainSessionSnapshot(freeInputBase, emptySessionSnapshot(), [
+        { role: "assistant", finish: "abort", time: { created: 1000, completed: 2000 } },
+      ]),
+    ).toBe(freeInputBase)
+    expect(
+      reconcileMainSessionSnapshot(
+        { ...freeInputBase, cost: 0.1 },
+        emptySessionSnapshot(),
+        [{ role: "assistant", finish: "stop", time: { created: 1000, completed: 2000 } }],
+      ).cost,
+    ).toBe(0.1)
+  })
+
+  test("rejects input-only cost:0 context stub only when corroborated by completed tokenless replay", () => {
+    const stub = { ...emptySessionSnapshot(), input: 261_300, cost: 0 }
+    const replay = [{ role: "assistant" as const, finish: "stop", time: { created: 1000, completed: 2000 } }]
+    expect(isInputOnlyContextStub(stub, replay)).toBe(true)
+    expect(reconcileMainSessionSnapshot(stub, emptySessionSnapshot(), replay)).toEqual(emptySessionSnapshot())
+  })
+
+  test("summarizeHistoryUsage distinguishes contextTokens, abort finishes, and tokenless replays", () => {
+    const summary = summarizeHistoryUsage([
+      { role: "assistant", contextTokens: 240_000, time: { created: 1000, completed: 1500 } },
+      { role: "assistant", finish: "error", time: { created: 2000, completed: 2500 } },
+      { role: "assistant", finish: "abort", time: { created: 3000, completed: 3500 } },
+    ])
+    expect(summary).toEqual({
+      hasUsage: false,
+      hasNonInputUsage: false,
+      hasContextTokens: true,
+      hasStickyWorthy: true,
+      hasCompletedTokenlessReplay: false,
+    })
+    expect(
+      isCompletedTokenlessReplay({ role: "assistant", finish: "abort", time: { created: 1, completed: 2 } }),
+    ).toBe(false)
+    expect(
+      isCompletedTokenlessReplay({ role: "assistant", finish: "stop", time: { created: 1, completed: 2 } }),
+    ).toBe(true)
   })
 })
 

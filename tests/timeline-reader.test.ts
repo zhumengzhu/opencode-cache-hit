@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { readTimelineSessionMessages, recordToAssistantMessage } from "../src/timeline/reader.ts"
+import { createTimelineReader, readTimelineSessionMessages, recordToAssistantMessage } from "../src/timeline/reader.ts"
 import type { LlmCallRecord } from "../src/timeline/types.ts"
 import { appendTimelineRecord, timelineDailyLogPath } from "../src/timeline/writer.ts"
 
@@ -203,5 +203,133 @@ describe("timeline reader", () => {
     const errRes = await readTimelineSessionMessages({ logsDir: dir, sessionId: "ses_target" })
     expect(errRes.hadError).toBe(true)
     expect(errRes.messages).toHaveLength(1)
+  })
+
+  test("flags non-ENOENT readdir/stat errors, drops corrupt rows before mergeRecordInto, and recovers after chmod/fix", async () => {
+    const activePath = timelineDailyLogPath(dir, "2026-12-12")
+    await appendTimelineRecord(activePath, sampleRecord({ messageKey: "ses_target:msg_ok" }))
+    // Corrupt line sharing messageKey with newer recordedAt must NOT clobber valid row.
+    await writeFile(
+      activePath,
+      JSON.stringify({
+        schema: 1,
+        sessionId: "ses_target",
+        rootSessionId: "ses_target",
+        scope: "main",
+        messageKey: "ses_target:msg_ok",
+        recordedAt: "2026-12-12T10:00:09.000-08:00",
+        isComplete: true,
+        input: 1,
+        output: 1,
+        reasoning: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: 0,
+      }) + "\n",
+      { flag: "a" },
+    )
+
+    const reader = createTimelineReader()
+    const clean = await reader.readSession(dir, "ses_target")
+    expect(clean.hadError).toBe(false)
+    expect(clean.messages.map((m) => m.id)).toEqual(["msg_ok"])
+
+    // ENOTDIR: pointing logsDir at a regular file returns hadError: true.
+    const fileAsDir = join(dir, "not-a-dir")
+    await writeFile(fileAsDir, "hello", "utf8")
+    const enotdir = await reader.readSession(fileAsDir, "ses_target")
+    expect(enotdir.hadError).toBe(true)
+    expect(enotdir.messages).toEqual([])
+
+    // EACCES on readdir returns hadError: true and recovers immediately once chmod restores access.
+    await chmod(dir, 0o000)
+    try {
+      const eacces = await reader.readSession(dir, "ses_target")
+      expect(eacces.hadError).toBe(true)
+    } finally {
+      await chmod(dir, 0o755)
+    }
+    const recovered = await reader.readSession(dir, "ses_target")
+    expect(recovered.hadError).toBe(false)
+    expect(recovered.messages.map((m) => m.id)).toEqual(["msg_ok"])
+
+    // ELOOP on stat() surfaces hadError: true.
+    const loopPath = timelineDailyLogPath(dir, "2026-12-14")
+    await symlink(loopPath, loopPath)
+    const eloop = await reader.readSession(dir, "ses_target")
+    expect(eloop.hadError).toBe(true)
+    expect(eloop.messages.map((m) => m.id)).toEqual(["msg_ok"])
+  })
+
+  test("caches parsed records across sessions by (filePath, mtimeMs, size) and invalidates on append", async () => {
+    const file1 = timelineDailyLogPath(dir, "2026-12-12")
+    await appendTimelineRecord(file1, sampleRecord({ sessionId: "ses_a", rootSessionId: "ses_a", messageKey: "ses_a:m1" }))
+    await appendTimelineRecord(file1, sampleRecord({ sessionId: "ses_b", rootSessionId: "ses_b", messageKey: "ses_b:m2" }))
+
+    const reader = createTimelineReader()
+    const a1 = await reader.readSession(dir, "ses_a")
+    expect(a1.messages.map((m) => m.id)).toEqual(["m1"])
+
+    // Unrelated file change only updates that file; ses_b hits parsed cache cleanly.
+    const b1 = await reader.readSession(dir, "ses_b")
+    expect(b1.messages.map((m) => m.id)).toEqual(["m2"])
+
+    // Appending to file1 changes size/mtimeMs and picks up new rows.
+    await appendTimelineRecord(file1, sampleRecord({ sessionId: "ses_a", rootSessionId: "ses_a", messageKey: "ses_a:m3" }))
+    const a2 = await reader.readSession(dir, "ses_a")
+    expect(a2.messages.map((m) => m.id)).toEqual(["m1", "m3"])
+  })
+
+  test("preserves usage rows when contextTokens is 0 or ttftSource is unknown, and throttles persistent ELOOP/evicted EACCES errors", async () => {
+    const file1 = timelineDailyLogPath(dir, "2026-12-12")
+    await appendTimelineRecord(file1, {
+      ...sampleRecord({ messageKey: "ses_target:m_ctx0", contextTokens: 0 }),
+      ttftSource: "other" as unknown as "sdk",
+    })
+    const sanitized = await readTimelineSessionMessages({ logsDir: dir, sessionId: "ses_target" })
+    expect(sanitized.hadError).toBe(false)
+    expect(sanitized.messages).toHaveLength(1)
+    expect(sanitized.messages[0]?.tokens?.cache?.read).toBe(800)
+    expect(sanitized.messages[0]?.contextTokens).toBeUndefined()
+    expect(sanitized.firstPartTimes[0]?.source).toBeUndefined()
+
+    // Evicted fileCache entry with EACCES must respect cooldown and recover immediately on chmod.
+    const evictDir = await mkdtemp(join(tmpdir(), "cache-hit-reader-evict-"))
+    try {
+      const smallReader = createTimelineReader({ maxParsedBytes: 10_000, errorCooldownMs: 60_000 })
+      const f1 = timelineDailyLogPath(evictDir, "2026-12-10")
+      const f2 = timelineDailyLogPath(evictDir, "2026-12-11")
+      for (let i = 0; i < 8; i++) {
+        await appendTimelineRecord(f1, sampleRecord({ sessionId: "ses_1", rootSessionId: "ses_1", messageKey: `ses_1:m${i}` }))
+      }
+      expect((await smallReader.readSession(evictDir, "ses_1")).messages).toHaveLength(8)
+
+      // Write f2 only after f1 is cached so reading f2 deterministically evicts f1's parsed payload.
+      for (let i = 0; i < 8; i++) {
+        await appendTimelineRecord(f2, sampleRecord({ sessionId: "ses_2", rootSessionId: "ses_2", messageKey: `ses_2:m${i}` }))
+      }
+      expect((await smallReader.readSession(evictDir, "ses_2")).messages).toHaveLength(8)
+
+      await chmod(f1, 0o000)
+      try {
+        expect((await smallReader.readSession(evictDir, "ses_1")).hadError).toBe(true)
+        expect((await smallReader.readSession(evictDir, "ses_1")).hadError).toBe(true)
+      } finally {
+        await chmod(f1, 0o644)
+      }
+      const afterChmod = await smallReader.readSession(evictDir, "ses_1")
+      expect(afterChmod.hadError).toBe(false)
+      expect(afterChmod.messages).toHaveLength(8)
+
+      // ELOOP directory symlink honors dirErrors cooldown while continuing to report hadError: true.
+      const loopA = join(evictDir, "loop-a")
+      const loopB = join(evictDir, "loop-b")
+      await symlink(loopB, loopA)
+      await symlink(loopA, loopB)
+      expect((await smallReader.readSession(loopA, "ses_1")).hadError).toBe(true)
+      expect((await smallReader.readSession(loopA, "ses_1")).hadError).toBe(true)
+    } finally {
+      await rm(evictDir, { recursive: true, force: true })
+    }
   })
 })

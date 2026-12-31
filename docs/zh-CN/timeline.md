@@ -294,7 +294,7 @@ export type LlmCallRecord = {
 
 - `message` 事件携带完整 `Message` 对象。collector 直接订阅事件——无轮询，单进程内通过有界 FIFO Map 对内容完全相同的已完成 `messageKey` 快照去重（更新后的完成快照、`flushIncomplete: true` 流式写入或多进程并发的重复 `messageKey` 行在读取端折叠，见 § 写入流程）。
 - 切换主 session：`PluginRuntime` 通过 `bindSession()` 绑定当前挂载的 sidebar（owner-checked unbind 避免重挂交叠时互相覆盖），不再在切换 root 时调用 `resetForRootChange()`（该方法仅保留在 `TimelineCollector` 接口上供测试/手动清理）。`toolTiming`、`itlTracker` 与 `firstPartTime` 在插件生命周期内跨 session 保留（`toolTiming`/`itlTracker` 各自 200 条 completed-first LRU 上限，`firstPartTime` 500 条 FIFO 上限——`firstPartTime` 条目被淘汰后 `generationDurationMs` 回退为 `completed - created`，侧边栏 TTFT 显示 `—`）；新 session 的事件自然到达。**`timeline` 配置**（含 `enabled`、`toolSummary`、`dir`）在切换主 session 时从 `cache-hit.json` 重读，与 `display` / `cacheTTL` / `dynamicPricing` / `cost` 相同；同 session 内改配置且不切换 session 时需重载插件才生效。
-- 重启安全：启动前的消息已在上次 session 中写入 JSONL。当 `timeline.enabled` 为 `true` 且会话加载返回的历史缺少用量（例如无 token 的 ACP 历史回放，或历史回放与新轮次混合）时，`sidebar-host` 会通过 `timeline/reader.ts` 对该 session 惰性扫描一次 `timeline-*.jsonl*` 以恢复 `stickyStore` 与 TTFT；其余正常会话不扫描。
+- 重启安全：启动前的消息已在上次 session 中写入 JSONL。当 `timeline.enabled` 为 `true` 且会话加载返回的历史缺少非输入用量（例如无 token 的 ACP 历史回放、纯输入回放 stub，或无 token 历史回放与新轮次混合）时，`PluginRuntime.reconcileSessionHistory()` 会通过 `timeline/reader.ts`（按 `(filePath, mtimeMs, size)` 缓存已解析文件，并跳过新建空会话以及仅含中断/报错轮次的常规会话）读取 `timeline-*.jsonl*`，直接并入 `reconcileStickyHistory()`（不伪造 `pending` 标记，确保离线删除在完整快照下不会复活）并恢复缺失的 TTFT；其余正常会话不扫描。
 
 ## 运行时接入
 

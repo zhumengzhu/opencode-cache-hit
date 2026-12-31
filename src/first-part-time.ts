@@ -6,7 +6,7 @@ type FirstPartSource = "sdk" | "tui"
 
 type FirstPartEntry = {
   time: number
-  source: FirstPartSource
+  source?: FirstPartSource
 }
 
 export type FirstPartTimeTracker = {
@@ -16,6 +16,8 @@ export type FirstPartTimeTracker = {
     startTime: number,
     source?: FirstPartSource,
   ) => boolean
+  /** Seed a known first-part timestamp (e.g. from disk rehydration) without forcing a synthetic part type or unknown source. */
+  seed: (messageID: string, startTime: number, source?: FirstPartSource) => boolean
   getSource: (messageID: string) => FirstPartSource | undefined
   /** Live read-only view of messageID -> first-part timestamp (ms), backed by the tracker's single Map. */
   get: () => ReadonlyMap<string, number>
@@ -67,13 +69,12 @@ export function createFirstPartTimeTracker(opts?: { maxEntries?: number }): Firs
     }
   }
 
-  const handlePart = (
+  const seed = (
     messageID: string,
-    partType: string,
     startTime: number,
-    source: FirstPartSource = "sdk",
+    source?: FirstPartSource,
   ): boolean => {
-    if (disposed || !messageID || !STREAM_PART_TYPES.has(partType)) return false
+    if (disposed || !messageID || !Number.isFinite(startTime)) return false
 
     const existing = entries.get(messageID)
     if (existing) {
@@ -89,8 +90,19 @@ export function createFirstPartTimeTracker(opts?: { maxEntries?: number }): Firs
     return true
   }
 
+  const handlePart = (
+    messageID: string,
+    partType: string,
+    startTime: number,
+    source: FirstPartSource = "sdk",
+  ): boolean => {
+    if (!STREAM_PART_TYPES.has(partType)) return false
+    return seed(messageID, startTime, source)
+  }
+
   return {
     handlePart,
+    seed,
     getSource: (messageID) => entries.get(messageID)?.source,
     get: () => timeView,
     dispose: () => {

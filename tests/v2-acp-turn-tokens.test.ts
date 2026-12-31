@@ -87,7 +87,7 @@ describe("V2 native.acp.turnTokens mapping", () => {
       tokens: turnTokens,
     })
     const totals = aggregateSessionFromMessages([stepped])
-    const reconciled = reconcileMainSessionSnapshot(base, totals)
+    const reconciled = reconcileMainSessionSnapshot(base, totals, [stepped])
     expect(reconciled.cacheRead).toBe(1_400_000)
     expect(reconciled.input).toBe(75_000)
 

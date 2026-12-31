@@ -378,7 +378,7 @@ describe("useCacheHitMetrics", () => {
     })
   })
 
-  test("rejects input-only context stub when metricMessages are empty or tokenless replay", () => {
+  test("preserves pre-load cost:0 input aggregate when messages are empty, and rejects stub only on tokenless replay", () => {
     const contextStub = {
       ...emptySessionSnapshot(),
       input: 261_300,
@@ -393,11 +393,25 @@ describe("useCacheHitMetrics", () => {
         role: "assistant",
         modelID: "gemini-4-neon-high",
         providerID: "gemini-4-neon-high",
+        finish: "stop",
         time: { created: 1_000, completed: 1_000 },
+      },
+    ]
+    const contextTokensOnly: AssistantMessage[] = [
+      {
+        id: "ctx_1",
+        role: "assistant",
+        modelID: "gemini-4-neon-high",
+        providerID: "acp",
+        contextTokens: 240_000,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        cost: 0,
+        time: { created: 1_000, completed: 1_500 },
       },
     ]
 
     createRoot((dispose) => {
+      // Initial pre-load render (messages = []) preserves cost:0 input-only aggregate (free/unpriced models).
       const mEmpty = useCacheHitMetrics({
         theme: () => ({}),
         display: DEFAULT_DISPLAY,
@@ -410,9 +424,10 @@ describe("useCacheHitMetrics", () => {
         layout: createPanelLayout({ border: () => true }),
         firstPartTime: () => new Map(),
       })
-      expect(mEmpty.main().input).toBe(0)
-      expect(mEmpty.hasData()).toBe(false)
+      expect(mEmpty.main().input).toBe(261_300)
+      expect(mEmpty.hasData()).toBe(true)
 
+      // Completed tokenless replay corroborates the context stub -> rejected.
       const mReplay = useCacheHitMetrics({
         theme: () => ({}),
         display: DEFAULT_DISPLAY,
@@ -429,6 +444,36 @@ describe("useCacheHitMetrics", () => {
       expect(mReplay.mainHasStats()).toBe(false)
       expect(mReplay.hasData()).toBe(false)
       expect(mReplay.sessionPct()).toBe("-")
+
+      // Zero-billing contextTokens-only session still reports hasData() === true and pricing tier.
+      const mCtxOnly = useCacheHitMetrics({
+        theme: () => ({}),
+        display: DEFAULT_DISPLAY,
+        messages: () => [],
+        metricMessages: () => contextTokensOnly,
+        main: () => emptySessionSnapshot(),
+        subAgents: () => [],
+        providers: () => [
+          {
+            id: "acp",
+            models: {
+              "gemini-4-neon-high": {
+                cost: {
+                  input: 1,
+                  output: 2,
+                  cache: { read: 0.1, write: 0 },
+                  context_over_200k: { input: 2, output: 4, cache: { read: 0.2, write: 0 } },
+                },
+              },
+            },
+          },
+        ],
+        dynamicPricing: DEFAULT_PLUGIN_CONFIG.dynamicPricing,
+        layout: createPanelLayout({ border: () => true }),
+        firstPartTime: () => new Map(),
+      })
+      expect(mCtxOnly.hasData()).toBe(true)
+      expect(mCtxOnly.pricing().contextTier).toBe("over")
       dispose()
     })
   })

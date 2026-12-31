@@ -1,5 +1,10 @@
 import { describe, test, expect } from "bun:test"
-import { messageKeyFor, assistantMessageToRecord } from "../src/timeline/records.ts"
+import {
+  assistantMessageToRecord,
+  messageKeyFor,
+  parseTimelineRecord,
+  recordToAssistantMessage,
+} from "../src/timeline/records.ts"
 import { PLUGIN_VERSION } from "../src/version.ts"
 
 describe("messageKeyFor", () => {
@@ -245,5 +250,76 @@ describe("assistantMessageToRecord", () => {
     expect(rec).not.toBeNull()
     expect(rec!.tpot).toBeUndefined()
     expect(rec!.tps).toBeUndefined()
+  })
+
+  test("round-trips id-less message without synthesizing a conflicting id and maps legacy skippedForHit", () => {
+    const rec = assistantMessageToRecord(
+      {
+        role: "assistant",
+        modelID: "gpt-4",
+        providerID: "openai",
+        time: { created: 1_700_000_000_123, completed: 1_700_000_002_123 },
+        tokens: { input: 10, output: 20, cache: { read: 80, write: 0 } },
+        cost: 0.05,
+      },
+      "s1",
+      "s1",
+      "main",
+      1_700_000_002_200,
+    )
+    expect(rec).not.toBeNull()
+    expect(rec!.messageKey).toBe("s1:1700000000123:gpt-4")
+
+    const restored = recordToAssistantMessage(rec!)
+    expect(restored).not.toBeNull()
+    expect(restored!.id).toBeUndefined()
+    expect(restored!.messageID).toBeUndefined()
+
+    const legacySummary = recordToAssistantMessage({
+      ...rec!,
+      skippedForHit: true,
+      skippedForMetrics: undefined as unknown as boolean,
+    })
+    expect(legacySummary?.summary).toBe(true)
+  })
+
+  test("parseTimelineRecord rejects corrupt schemas and non-string fields", () => {
+    expect(parseTimelineRecord(null)).toBeNull()
+    expect(parseTimelineRecord([])).toBeNull()
+    expect(
+      parseTimelineRecord({
+        schema: 1,
+        sessionId: "s1",
+        rootSessionId: "s1",
+        scope: "main",
+        messageKey: "s1:m1",
+        modelId: 123,
+        created: "2026-12-12T10:00:00.000-08:00",
+        isComplete: true,
+        input: 1,
+        output: 1,
+        reasoning: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: 0,
+      }),
+    ).toBeNull()
+    expect(
+      parseTimelineRecord({
+        schema: 1,
+        sessionId: "s1",
+        rootSessionId: "s1",
+        scope: "main",
+        messageKey: "s1:m1",
+        created: 12345,
+        isComplete: true,
+        input: 1,
+        output: 1,
+        reasoning: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: 0,
+      }),
+    ).toBeNull()
   })
 })
