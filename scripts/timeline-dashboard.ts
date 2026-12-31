@@ -787,6 +787,12 @@ export async function main(argv: string[]): Promise<void> {
       console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
       process.exit(1)
     }
+    const shutdown = () => {
+      server.stop(true)
+      process.exit(0)
+    }
+    process.on("SIGINT", shutdown)
+    process.on("SIGTERM", shutdown)
     const rawHost = server.hostname || host
     const bareHost = rawHost.replace(/^\[|\]$/g, "")
     const displayHost = bareHost.includes(":") ? `[${bareHost}]` : bareHost
@@ -809,12 +815,6 @@ export async function main(argv: string[]): Promise<void> {
       openInBrowser(openUrl)
       console.error("Opened in browser")
     }
-    const shutdown = () => {
-      server.stop(true)
-      process.exit(0)
-    }
-    process.on("SIGINT", shutdown)
-    process.on("SIGTERM", shutdown)
     return
   }
 
