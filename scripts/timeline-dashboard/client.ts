@@ -2,29 +2,17 @@ import type { LlmCallRecord } from "../../src/timeline/types.ts"
 import { chartAvailable, createDashboardCharts } from "./charts.ts"
 import { computeDayStepTargets, localDateStr, recordDayStr, uniqueSortedDates } from "./date-utils.ts"
 import { HM_METRICS, type HeatmapMetricKey, buildHeatmapView } from "./heatmap.ts"
+import { initLiveController } from "./live.ts"
+import { type CostDisplayState, buildChartSeries, ensureCostDisplay, shortSession } from "./metrics.ts"
+import { formatSubtitleText, renderModelMixView, renderSummaryHtml } from "./summary.ts"
 import {
-  type CostDisplayState,
-  buildChartSeries,
-  costOf,
-  ensureCostDisplay,
-  esc,
-  fmtCost,
-  fmtShare,
-  fmtTokensShort,
-  hitRateClass,
-  hitValues,
-  modelColor,
-  reasoningTokens,
-  shortSession,
-  totalTokens,
-} from "./metrics.ts"
-import {
-  DETAIL_TEXT_KEYS,
   type DetailSort,
+  detailDefaultDir,
   isDetailSortKey,
   renderDetailTableHtml,
   renderSessionTableHtml,
 } from "./tables.ts"
+import { createTooltipController } from "./tooltip.ts"
 
 declare var RAW_DATA: LlmCallRecord[]
 declare const LIVE_MODE: boolean
@@ -77,121 +65,17 @@ function applyCostLabels(): void {
 }
 
 function renderSummary(data: ReadonlyArray<LlmCallRecord>): void {
-  let ti = 0
-  let to = 0
-  let tr = 0
-  let tcr = 0
-  let tcw = 0
-  let tc = 0
-  let tt = 0
-  let dyn = 0
-  for (let i = 0; i < data.length; i++) {
-    const r = data[i]!
-    ti += r.input
-    to += r.output
-    tr += reasoningTokens(r)
-    tcr += r.cacheRead
-    tcw += r.cacheWrite
-    tt += totalTokens(r)
-    tc += costOf(r)
-    if (r.dynCost != null) dyn++
-  }
-  const hits = hitValues(data)
-  const avg = hits.length ? hits.reduce((s, h) => s + h, 0) / hits.length : 0
-  const sessions = [...new Set(data.map((r) => r.rootSessionId).filter(Boolean))].length
-  const cls = hitRateClass(avg)
-  const cards: Array<{ l: string; v: string | number; s: string; c?: string }> = [
-    { l: "Records", v: data.length, s: `${sessions} sessions` },
-    { l: "Total Tokens", v: fmtTokensShort(tt), s: `In ${fmtTokensShort(ti)}` },
-    {
-      l: "Total Input",
-      v: ti.toLocaleString(),
-      s: `Out ${(to + tr).toLocaleString()}${tr > 0 ? ` (rsn ${tr.toLocaleString()})` : ""}`,
-    },
-    { l: "Cache Read", v: tcr.toLocaleString(), s: `Write ${tcw.toLocaleString()}` },
-    {
-      l: "Avg Hit Rate",
-      v: hits.length ? `${avg.toFixed(1)}%` : "-",
-      s: `${hits.length} plottable calls`,
-      c: hits.length ? cls : "",
-    },
-    {
-      l: "Total Cost",
-      v: `${dyn > 0 ? "\u2248" : ""}${fmtCost(tc, COST_DISPLAY)}`,
-      s: COST_DISPLAY.costUnit !== COST_DISPLAY.currency ? `raw ${COST_DISPLAY.costUnit} in JSONL` : "",
-    },
-    {
-      l: "Date Range",
-      v: data.length ? esc(data[0]!.created.slice(0, 10)) : "-",
-      s: data.length ? `~ ${esc(data[data.length - 1]!.created.slice(0, 10))}` : "",
-    },
-  ]
-  byId("summaryGrid").innerHTML = cards
-    .map(
-      (c) =>
-        `<div class="card"><div class="lbl">${c.l}</div><div class="val${c.c ? ` ${c.c}` : ""}">${c.v}</div>${c.s ? `<div class="subval">${c.s}</div>` : ""}</div>`,
-    )
-    .join("")
+  byId("summaryGrid").innerHTML = renderSummaryHtml(data, COST_DISPLAY)
 }
 
 function renderModelMix(data: ReadonlyArray<LlmCallRecord>): void {
-  const agg = new Map<string, { tokens: number; calls: number }>()
-  let total = 0
-  for (let i = 0; i < data.length; i++) {
-    const r = data[i]!
-    const id = r.modelId || "(unknown)"
-    const t = totalTokens(r)
-    total += t
-    let entry = agg.get(id)
-    if (!entry) {
-      entry = { tokens: 0, calls: 0 }
-      agg.set(id, entry)
-    }
-    entry.tokens += t
-    entry.calls += 1
-  }
-  const models = Array.from(agg.entries()).map(([id, v]) => ({ id, tokens: v.tokens, calls: v.calls }))
-  models.sort((a, b) => b.tokens - a.tokens || a.id.localeCompare(b.id))
-
-  const meta = byId("modelMixMeta")
-  const rows = byId("modelMixRows")
-  if (models.length === 0) {
-    meta.textContent = ""
-    rows.innerHTML = '<div class="mx-empty">No model data for the current filters.</div>'
-    return
-  }
-  meta.textContent = `${models.length}${models.length === 1 ? " model" : " models"} \u00b7 ${fmtTokensShort(total)} tokens`
-  rows.innerHTML = models
-    .map((m) => {
-      const pct = total > 0 ? (m.tokens / total) * 100 : 0
-      const color = modelColor(m.id)
-      const barWidth = pct > 0 ? `max(2px,${pct.toFixed(1)}%)` : "0"
-      const title = `${m.id} \u2014 ${m.tokens.toLocaleString()} tokens across ${m.calls}${m.calls === 1 ? " call" : " calls"} (${fmtShare(pct)})`
-      return (
-        `<div class="mx-row" title="${esc(title)}">` +
-        `<span class="mx-dot" style="background:${color}" aria-hidden="true"></span>` +
-        `<span class="mx-name">${esc(m.id)}</span>` +
-        `<span class="mx-track" aria-hidden="true"><span class="mx-fill" style="width:${barWidth};background:${color}"></span></span>` +
-        `<span class="mx-pct">${fmtShare(pct)}</span>` +
-        `<span class="mx-tok">${fmtTokensShort(m.tokens)}</span>` +
-        `</div>`
-      )
-    })
-    .join("")
+  const view = renderModelMixView(data)
+  byId("modelMixMeta").textContent = view.metaText
+  byId("modelMixRows").innerHTML = view.rowsHtml
 }
 
 function updateSubtitle(data: ReadonlyArray<LlmCallRecord>): void {
-  if (RAW_DATA.length === 0 && LIVE_MODE) {
-    byId("subtitle").textContent = "0 records — waiting for timeline logs..."
-    return
-  }
-  const sessions = [...new Set(data.map((r) => r.rootSessionId).filter(Boolean))]
-  const models = [...new Set(data.map((r) => r.modelId).filter(Boolean))]
-  const producers = [...new Set(data.map((r) => r.producer || "unknown"))]
-  byId("subtitle").textContent =
-    `${data.length} records (filtered), ${sessions.length} sessions` +
-    (producers.length > 1 ? `, ${producers.join(" + ")}` : "") +
-    (models.length ? `, ${models.join(", ")}` : "")
+  byId("subtitle").textContent = formatSubtitleText(data, RAW_DATA.length, LIVE_MODE)
 }
 
 let activeDatePreset: DatePreset = "all"
@@ -338,7 +222,9 @@ function recordProvider(r: LlmCallRecord): string {
   return r.providerId || "unknown"
 }
 
-function populateFilters(preserve: boolean): void {
+function populateFilters(preserve: boolean): boolean {
+  const prevMin = fullMinDate
+  const prevMax = fullMaxDate
   const sessionSet = new Set<string>()
   const modelSet = new Set<string>()
   const producerSet = new Set<string>()
@@ -363,18 +249,23 @@ function populateFilters(preserve: boolean): void {
   rebuildSelect(byId<HTMLSelectElement>("filterProvider"), providers, null, preserve)
 
   const sortedDates = Array.from(dateSet).sort()
+  const newMin = sortedDates[0] ?? ""
+  const newMax = sortedDates[sortedDates.length - 1] ?? ""
+
   if (preserve && (activeDatePreset === "today" || activeDatePreset === "lastN")) {
-    if (sortedDates.length > 0) {
-      fullMinDate = sortedDates[0]!
-      fullMaxDate = sortedDates[sortedDates.length - 1]!
+    fullMinDate = newMin
+    fullMaxDate = newMax
+    if (!newMin) {
+      autoMinDate = ""
+      autoMaxDate = ""
     }
-    applyDatePreset(activeDatePreset, false)
-  } else if (RAW_DATA.length > 0) {
+    if (!applyDatePreset(activeDatePreset, false)) {
+      syncPresetChrome()
+    }
+  } else if (sortedDates.length > 0) {
     if (!preserve) {
       applyDatePreset("all", false, sortedDates)
-    } else if (sortedDates.length > 0) {
-      const newMin = sortedDates[0]!
-      const newMax = sortedDates[sortedDates.length - 1]!
+    } else {
       const fromEl = byId<HTMLInputElement>("filterDateFrom")
       const toEl = byId<HTMLInputElement>("filterDateTo")
       if (activeDatePreset !== "day") {
@@ -398,10 +289,16 @@ function populateFilters(preserve: boolean): void {
     fullMaxDate = ""
     autoMinDate = ""
     autoMaxDate = ""
-    if (!dateFromPinned) byId<HTMLInputElement>("filterDateFrom").value = ""
-    if (!dateToPinned) byId<HTMLInputElement>("filterDateTo").value = ""
+    const fromEl = byId<HTMLInputElement>("filterDateFrom")
+    const toEl = byId<HTMLInputElement>("filterDateTo")
+    if (!dateFromPinned) fromEl.value = ""
+    if (!dateToPinned) toEl.value = ""
+    if (activeDatePreset === "day" && !fromEl.value && !toEl.value) {
+      activeDatePreset = "all"
+    }
     syncPresetChrome()
   }
+  return fullMinDate !== prevMin || fullMaxDate !== prevMax
 }
 
 function getFilterCriteria(): FilterCriteria {
@@ -442,22 +339,26 @@ function matchesNonDateFilters(r: LlmCallRecord, f: FilterCriteria): boolean {
   return true
 }
 
-function getHeatmapBaseData(): LlmCallRecord[] {
-  const f = getFilterCriteria()
-  return RAW_DATA.filter((r) => matchesNonDateFilters(r, f))
-}
-
-function getFilteredData(): LlmCallRecord[] {
-  const f = getFilterCriteria()
-  return RAW_DATA.filter((r) => {
+function filterByDateRange(rows: ReadonlyArray<LlmCallRecord>, f: FilterCriteria): LlmCallRecord[] {
+  if (!f.df && !f.dt) return rows.slice()
+  return rows.filter((r) => {
     const d = recordDayStr(r)
-    if ((f.df || f.dt) && !d) return false
+    if (!d) return false
     if (f.df && d < f.df) return false
     if (f.dt && d > f.dt) return false
-    return matchesNonDateFilters(r, f)
+    return true
   })
 }
 
+function getHeatmapBaseData(f: FilterCriteria = getFilterCriteria()): LlmCallRecord[] {
+  return RAW_DATA.filter((r) => matchesNonDateFilters(r, f))
+}
+
+function getFilteredData(f: FilterCriteria = getFilterCriteria()): LlmCallRecord[] {
+  return filterByDateRange(getHeatmapBaseData(f), f)
+}
+
+const tooltip = createTooltipController()
 let heatmapMetric: HeatmapMetricKey = "tokens"
 
 function syncHeatmapMetricChrome(): void {
@@ -478,11 +379,11 @@ function renderHeatmap(baseData: ReadonlyArray<LlmCallRecord>): void {
   if (!gridEl) return
 
   let focusedDate: string | null = null
-  const activeEl = typeof document.activeElement !== "undefined" ? (document.activeElement as HTMLElement | null) : null
-  if (activeEl && activeEl.getAttribute && activeEl.classList && activeEl.classList.contains("hm-cell")) {
+  const activeEl = document.activeElement as HTMLElement | null
+  if (activeEl?.classList?.contains("hm-cell")) {
     focusedDate = activeEl.getAttribute("data-date")
   }
-  hideTip()
+  tooltip.hide()
 
   const df = byId<HTMLInputElement>("filterDateFrom").value
   const dt = byId<HTMLInputElement>("filterDateTo").value
@@ -501,7 +402,7 @@ function renderHeatmap(baseData: ReadonlyArray<LlmCallRecord>): void {
   gridEl.innerHTML = view.gridHtml
   if (focusedDate && gridEl.querySelector) {
     const restored = gridEl.querySelector(`.hm-cell[data-date="${focusedDate}"]`) as HTMLElement | null
-    if (restored && restored.focus) restored.focus()
+    if (restored?.focus) restored.focus()
   }
   if (metaEl) metaEl.textContent = view.metaText
   if (legendEl) {
@@ -523,7 +424,6 @@ function selectHeatmapDate(dateStr: string): void {
 }
 
 const charts = createDashboardCharts(() => COST_DISPLAY)
-
 const DETAIL_SORT: DetailSort = { key: "created", dir: -1 }
 
 function applySortIndicators(): void {
@@ -541,7 +441,7 @@ document.querySelectorAll<HTMLElement>("#detailTable th[data-sort]").forEach((th
     if (DETAIL_SORT.key === key) DETAIL_SORT.dir = DETAIL_SORT.dir === 1 ? -1 : 1
     else {
       DETAIL_SORT.key = key
-      DETAIL_SORT.dir = DETAIL_TEXT_KEYS[key] ? 1 : -1
+      DETAIL_SORT.dir = detailDefaultDir(key)
     }
     applySortIndicators()
     refresh()
@@ -615,8 +515,10 @@ function updateFilterChrome(): void {
 
 function refresh(): void {
   updateFilterChrome()
-  renderHeatmap(getHeatmapBaseData())
-  const data = getFilteredData()
+  const f = getFilterCriteria()
+  const baseData = getHeatmapBaseData(f)
+  renderHeatmap(baseData)
+  const data = filterByDateRange(baseData, f)
   renderSummary(data)
   renderModelMix(data)
   updateSubtitle(data)
@@ -678,27 +580,6 @@ function stepDay(delta: number): void {
   refresh()
 }
 
-const TIP_MAX_WIDTH = 360
-const TIP_VIEWPORT_PAD = 16
-const tipEl = document.createElement("div")
-tipEl.className = "tip-box"
-document.body.appendChild(tipEl)
-
-function showTip(el: HTMLElement, x: number, y: number): void {
-  tipEl.textContent = el.getAttribute("data-tip")
-  tipEl.style.display = "block"
-  const maxLeft =
-    typeof window !== "undefined" && window.innerWidth
-      ? Math.max(8, window.innerWidth - TIP_MAX_WIDTH - TIP_VIEWPORT_PAD)
-      : x
-  tipEl.style.left = `${Math.min(x, maxLeft)}px`
-  tipEl.style.top = `${y + 14}px`
-}
-
-function hideTip(): void {
-  tipEl.style.display = "none"
-}
-
 byId("toggleStack").addEventListener("change", refresh)
 byId("filterDateFrom").addEventListener("change", () => onManualDateChange("from"))
 byId("filterDateTo").addEventListener("change", () => onManualDateChange("to"))
@@ -735,7 +616,7 @@ byId("filterSearch").addEventListener("input", () => {
   searchTimer = setTimeout(refresh, 200)
 })
 byId("filterSearch").addEventListener("keydown", (e) => {
-  if (e && (e as KeyboardEvent).key === "Escape") clearSearch()
+  if (e.key === "Escape") clearSearch()
 })
 byId("filterSearchClear").addEventListener("click", clearSearch)
 byId("pageSize").addEventListener("change", refresh)
@@ -750,53 +631,8 @@ for (const [id, metric] of HM_METRICS) {
   })
 }
 
-function heatmapCellFromTarget(node: EventTarget | null): HTMLElement | null {
-  const el = node as HTMLElement | null
-  return el && el.closest ? (el.closest(".hm-cell") as HTMLElement | null) : null
-}
-
-const heatmapGridEl = byIdOpt("heatmapGrid")
-if (heatmapGridEl) {
-  heatmapGridEl.addEventListener("click", (e) => {
-    const cell = heatmapCellFromTarget(e && e.target)
-    if (!cell) return
-    const d = cell.getAttribute("data-date")
-    if (d) selectHeatmapDate(d)
-  })
-  heatmapGridEl.addEventListener("mouseover", (e) => {
-    const cell = heatmapCellFromTarget(e && e.target)
-    if (cell) showTip(cell, (e as MouseEvent).clientX, (e as MouseEvent).clientY)
-  })
-  heatmapGridEl.addEventListener("mousemove", (e) => {
-    const cell = heatmapCellFromTarget(e && e.target)
-    if (cell) showTip(cell, (e as MouseEvent).clientX, (e as MouseEvent).clientY)
-    else hideTip()
-  })
-  heatmapGridEl.addEventListener("mouseout", (e) => {
-    if (!heatmapCellFromTarget(e && (e as MouseEvent).relatedTarget)) hideTip()
-  })
-  heatmapGridEl.addEventListener("focusin", (e) => {
-    const cell = heatmapCellFromTarget(e && e.target)
-    if (cell && cell.getBoundingClientRect) {
-      const r = cell.getBoundingClientRect()
-      showTip(cell, r.left, r.bottom)
-    }
-  })
-  heatmapGridEl.addEventListener("focusout", hideTip)
-}
-
-document.querySelectorAll<HTMLElement>(".tip-trigger").forEach((el) => {
-  el.tabIndex = 0
-  el.setAttribute("aria-label", el.getAttribute("data-tip") || "")
-  el.addEventListener("mouseenter", (e) => showTip(el, (e as MouseEvent).clientX, (e as MouseEvent).clientY))
-  el.addEventListener("mousemove", (e) => showTip(el, (e as MouseEvent).clientX, (e as MouseEvent).clientY))
-  el.addEventListener("mouseleave", hideTip)
-  el.addEventListener("focus", () => {
-    const r = el.getBoundingClientRect()
-    showTip(el, r.left, r.bottom)
-  })
-  el.addEventListener("blur", hideTip)
-})
+tooltip.bindHeatmapGrid(byIdOpt("heatmapGrid"), selectHeatmapDate)
+tooltip.bindStaticTriggers()
 
 byId("filterReset").addEventListener("click", () => {
   for (const id of FACET_IDS) {
@@ -814,154 +650,24 @@ applySortIndicators()
 refresh()
 
 if (LIVE_MODE) {
-  let lastEtag: string | null = INITIAL_ETAG
-  let lastCursor: string | null = INITIAL_CURSOR
-  let liveInFlight = false
-  let autoTimer: ReturnType<typeof setInterval> | null = null
-  const btnRefresh = byIdOpt<HTMLButtonElement>("btnRefresh")
-  const selAuto = byIdOpt<HTMLSelectElement>("autoRefresh")
-  const liveStatus = byIdOpt("liveStatus")
-
-  const fmtClock = (iso?: string): string => {
-    let d = iso ? new Date(iso) : new Date()
-    if (Number.isNaN(d.getTime())) d = new Date()
-    const pad = (n: number) => String(n).padStart(2, "0")
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-  }
-
-  const setLastUpdated = (iso?: string): void => {
-    if (liveStatus) liveStatus.textContent = `Last updated: ${fmtClock(iso)}`
-  }
-
-  setLastUpdated()
-
-  let rawIndexByKey: Map<string, number> | null = null
-
-  const clientSortKey = (r: LlmCallRecord): number => Date.parse(r.completedAt || r.created) || 0
-
-  const ensureRawIndex = (): Map<string, number> => {
-    if (rawIndexByKey) return rawIndexByKey
-    rawIndexByKey = new Map()
-    for (let i = 0; i < RAW_DATA.length; i++) {
-      const k = RAW_DATA[i]!.messageKey || ""
-      if (k) rawIndexByKey.set(k, i)
-    }
-    return rawIndexByKey
-  }
-
-  const mergeDeltaRecords = (
-    delta: ReadonlyArray<LlmCallRecord>,
-  ): { changed: boolean; replaced: boolean; added: LlmCallRecord[] } => {
-    if (!delta || delta.length === 0) return { changed: false, replaced: false, added: [] }
-    const idxMap = ensureRawIndex()
-    let needsSort = false
-    let replaced = false
-    const added: LlmCallRecord[] = []
-    for (let i = 0; i < delta.length; i++) {
-      const r = delta[i]!
-      const k = r.messageKey || ""
-      if (k && idxMap.has(k)) {
-        RAW_DATA[idxMap.get(k)!] = r
-        replaced = true
-        needsSort = true
-      } else {
-        const prevTail = RAW_DATA.length > 0 ? clientSortKey(RAW_DATA[RAW_DATA.length - 1]!) : -Infinity
-        if (clientSortKey(r) < prevTail) needsSort = true
-        if (k) idxMap.set(k, RAW_DATA.length)
-        RAW_DATA.push(r)
-        added.push(r)
-      }
-    }
-    if (needsSort) {
-      RAW_DATA.sort((a, b) => clientSortKey(a) - clientSortKey(b))
-      rawIndexByKey = null
-    }
-    return { changed: true, replaced, added }
-  }
-
-  type LivePayload = {
-    mode?: "full" | "delta"
-    cursor?: string
-    updatedAt?: string
-    cost?: unknown
-    records?: LlmCallRecord[]
-  }
-
-  const applyLiveData = (payload: LivePayload): void => {
-    let costChanged = false
-    if (payload.cost) {
-      const nextCost = ensureCostDisplay(payload.cost)
-      if (JSON.stringify(nextCost) !== JSON.stringify(COST_DISPLAY)) {
-        COST_DISPLAY = nextCost
-        applyCostLabels()
-        costChanged = true
-      }
-    }
-    const incoming = Array.isArray(payload.records) ? payload.records : []
-    if (payload.mode === "delta") {
-      const merged = mergeDeltaRecords(incoming)
-      if (!merged.changed && !costChanged) return
-      populateFilters(true)
-      if (costChanged || merged.replaced) {
-        refresh()
-        return
-      }
-      const f = getFilterCriteria()
-      for (let i = 0; i < merged.added.length; i++) {
-        if (matchesNonDateFilters(merged.added[i]!, f)) {
-          refresh()
-          return
-        }
-      }
-      updateSubtitle(getFilteredData())
-      return
-    }
-    RAW_DATA = incoming
-    rawIndexByKey = null
-    populateFilters(true)
-    refresh()
-  }
-
-  const fetchLiveData = (): Promise<void> => {
-    if (liveInFlight) return Promise.resolve()
-    liveInFlight = true
-    if (btnRefresh) btnRefresh.disabled = true
-    if (liveStatus) liveStatus.textContent = "Refreshing..."
-    const url = lastCursor ? `/api/data?since=${encodeURIComponent(lastCursor)}` : "/api/data"
-    const headers: Record<string, string> = lastEtag ? { "If-None-Match": lastEtag } : {}
-    return Promise.resolve(fetch(url, { headers, cache: "no-store" }))
-      .then((res) => {
-        if (res.status === 304) {
-          setLastUpdated()
-          return
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const etag = res.headers && res.headers.get("etag")
-        if (etag) lastEtag = etag
-        return res.json().then((payload: LivePayload) => {
-          if (payload.cursor) lastCursor = payload.cursor
-          applyLiveData(payload)
-          setLastUpdated(payload.updatedAt)
-        })
-      })
-      .catch(() => {
-        if (liveStatus) liveStatus.textContent = "Refresh failed"
-      })
-      .finally(() => {
-        liveInFlight = false
-        if (btnRefresh) btnRefresh.disabled = false
-      })
-  }
-
-  if (btnRefresh) btnRefresh.addEventListener("click", fetchLiveData)
-  if (selAuto) {
-    selAuto.addEventListener("change", () => {
-      if (autoTimer != null) {
-        clearInterval(autoTimer)
-        autoTimer = null
-      }
-      const ms = parseInt(selAuto.value, 10)
-      if (ms > 0) autoTimer = setInterval(fetchLiveData, ms)
-    })
-  }
+  initLiveController({
+    initialEtag: INITIAL_ETAG,
+    initialCursor: INITIAL_CURSOR,
+    btnRefresh: byIdOpt<HTMLButtonElement>("btnRefresh"),
+    selAuto: byIdOpt<HTMLSelectElement>("autoRefresh"),
+    liveStatus: byIdOpt("liveStatus"),
+    getRawData: () => RAW_DATA,
+    setRawData: (records) => {
+      RAW_DATA = records
+    },
+    getCostDisplay: () => COST_DISPLAY,
+    setCostDisplay: (next) => {
+      COST_DISPLAY = next
+      applyCostLabels()
+    },
+    populateFilters,
+    refresh,
+    matchesCurrentNonDateFilters: (r) => matchesNonDateFilters(r, getFilterCriteria()),
+    updateSubtitleForCurrentFilters: () => updateSubtitle(getFilteredData()),
+  })
 }

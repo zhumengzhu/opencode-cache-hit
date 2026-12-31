@@ -53,41 +53,43 @@ export const EXPAND_FIELDS: ReadonlyArray<keyof LlmCallRecord> = [
   "toolDurations",
 ]
 
-export const DETAIL_TEXT_KEYS: Record<string, boolean> = {
-  scope: true,
-  producer: true,
-  session: true,
-  model: true,
+type DetailSortSpecEntry = {
+  value: (r: LlmCallRecord) => string | number | null
+  defaultDir: 1 | -1
 }
 
-const DETAIL_SORT_VALUE = {
-  created: (r) => Date.parse(r.created) || 0,
-  scope: (r) => r.scope || "",
-  producer: (r) => r.producer || "",
-  session: (r) => r.rootSessionId || "",
-  model: (r) => r.modelId || "",
-  input: (r) => r.input,
-  output: (r) => r.output,
-  cacheRead: (r) => r.cacheRead,
-  cacheWrite: (r) => r.cacheWrite,
-  hit: (r) => (r.hitPercent == null ? null : r.hitPercent),
-  cost: (r) => costOf(r),
-  duration: (r) => (r.durationMs == null ? null : r.durationMs),
-  ttft: (r) => (r.ttftMs == null ? null : r.ttftMs),
-  tps: (r) => (r.tps == null ? null : r.tps),
-  tpot: (r) => (r.tpot == null ? null : r.tpot),
-} satisfies Record<string, (r: LlmCallRecord) => string | number | null>
+const DETAIL_SORT_SPEC = {
+  created: { value: (r) => Date.parse(r.created) || 0, defaultDir: -1 },
+  scope: { value: (r) => r.scope || "", defaultDir: 1 },
+  producer: { value: (r) => r.producer || "", defaultDir: 1 },
+  session: { value: (r) => r.rootSessionId || "", defaultDir: 1 },
+  model: { value: (r) => r.modelId || "", defaultDir: 1 },
+  input: { value: (r) => r.input, defaultDir: -1 },
+  output: { value: (r) => r.output, defaultDir: -1 },
+  cacheRead: { value: (r) => r.cacheRead, defaultDir: -1 },
+  cacheWrite: { value: (r) => r.cacheWrite, defaultDir: -1 },
+  hit: { value: (r) => (r.hitPercent == null ? null : r.hitPercent), defaultDir: -1 },
+  cost: { value: (r) => costOf(r), defaultDir: -1 },
+  duration: { value: (r) => (r.durationMs == null ? null : r.durationMs), defaultDir: -1 },
+  ttft: { value: (r) => (r.ttftMs == null ? null : r.ttftMs), defaultDir: -1 },
+  tps: { value: (r) => (r.tps == null ? null : r.tps), defaultDir: -1 },
+  tpot: { value: (r) => (r.tpot == null ? null : r.tpot), defaultDir: -1 },
+} satisfies Record<string, DetailSortSpecEntry>
 
-export type DetailSortKey = keyof typeof DETAIL_SORT_VALUE
+export type DetailSortKey = keyof typeof DETAIL_SORT_SPEC
 export type DetailSort = { key: DetailSortKey; dir: 1 | -1 }
 
 export function isDetailSortKey(key: string): key is DetailSortKey {
-  return Object.prototype.hasOwnProperty.call(DETAIL_SORT_VALUE, key)
+  return Object.prototype.hasOwnProperty.call(DETAIL_SORT_SPEC, key)
+}
+
+export function detailDefaultDir(key: DetailSortKey): 1 | -1 {
+  return DETAIL_SORT_SPEC[key].defaultDir
 }
 
 export function sortDetailRows(rows: ReadonlyArray<LlmCallRecord>, sort: DetailSort): LlmCallRecord[] {
   if (!isDetailSortKey(sort.key)) return rows.slice()
-  const get = DETAIL_SORT_VALUE[sort.key]
+  const get = DETAIL_SORT_SPEC[sort.key].value
   const dir = sort.dir
   return rows.slice().sort((a, b) => {
     const va = get(a)

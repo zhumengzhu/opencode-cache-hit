@@ -704,12 +704,17 @@ function localDay(offset: number) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-function runDashboard(html: string) {
+function runDashboard(
+  html: string,
+  fakeFetch?: (url: string, init?: { headers?: Record<string, string> }) => unknown,
+) {
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
   expect(scriptMatch).toBeTruthy()
   const { document, byId } = makeFakeDom()
   const runner = new Function("document", "fetch", "setInterval", "clearInterval", "setTimeout", "clearTimeout", scriptMatch![1])
-  runner(document, async () => ({ ok: true, status: 304, headers: { get: () => null }, json: async () => ({}) }), () => 1, () => {}, setTimeout, clearTimeout)
+  const fetchImpl =
+    fakeFetch ?? (async () => ({ ok: true, status: 304, headers: { get: () => null }, json: async () => ({}) }))
+  runner(document, fetchImpl, () => 1, () => {}, setTimeout, clearTimeout)
   return byId
 }
 
@@ -2064,5 +2069,161 @@ describe("genHTML (static vs live refresh behavior)", () => {
     const html = await Bun.file(htmlOut).text()
     expect(html).toContain("var LIVE_MODE = false")
     expect(html).not.toContain('id="liveStatus"')
+  })
+
+  test("live refresh does not poison ETag on json() failure and recovers from synchronous fetch() throw", async () => {
+    const rec1 = JSON.parse(rec({ messageKey: "s1:m1", modelId: "claude", created: "2026-12-01T10:00:00.000+00:00" }))
+    const rec2 = JSON.parse(rec({ messageKey: "s1:m2", modelId: "claude", created: "2026-12-01T10:05:00.000+00:00" }))
+    const sentEtags: Array<string | undefined> = []
+    let call = 0
+    const byId = runDashboard(
+      genHTML([rec1], DEFAULT_COST, { live: true, initialEtag: '"v1"', initialCursor: "inst:1:1" }),
+      (_url, init) => {
+        call++
+        sentEtags.push(init?.headers?.["If-None-Match"])
+        if (call === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: { get: (k: string) => (k.toLowerCase() === "etag" ? '"v2"' : null) },
+            json: () => Promise.reject(new SyntaxError("truncated JSON")),
+          })
+        }
+        if (call === 2) {
+          throw new TypeError("sync fetch failure")
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: (k: string) => (k.toLowerCase() === "etag" ? '"v2"' : null) },
+          json: () => Promise.resolve({ mode: "delta", cursor: "inst:1:2", updatedAt: "2026-12-01T10:05:01Z", records: [rec2] }),
+        })
+      },
+    )
+
+    // 1. res.json() rejects -> Refresh failed, ETag must stay "v1"
+    byId.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(byId.get("liveStatus")!.textContent).toBe("Refresh failed")
+    expect(byId.get("btnRefresh")!.disabled).toBe(false)
+
+    // 2. sync throw from fetch() -> must not wedge liveInFlight or btnRefresh
+    byId.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(byId.get("liveStatus")!.textContent).toBe("Refresh failed")
+    expect(byId.get("btnRefresh")!.disabled).toBe(false)
+
+    // 3. recovery refresh must still send original "v1" and apply rec2
+    byId.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(sentEtags).toEqual(['"v1"', '"v1"', '"v1"'])
+    expect(byId.get("liveStatus")!.textContent).toContain("Last updated:")
+    expect(byId.get("subtitle")!.textContent).toContain("2 records (filtered)")
+  })
+
+  test("live mode: full reset to empty under Today/Last N clears day nav, and empty->non-empty delta refreshes heatmap & filter badge", async () => {
+    const rec1 = JSON.parse(rec({ messageKey: "s1:m1", scope: "main", created: "2026-12-01T10:00:00.000+00:00" }))
+    const rec2 = JSON.parse(rec({ messageKey: "s1:m2", scope: "main", created: "2026-12-02T10:00:00.000+00:00" }))
+
+    // Case A: non-empty -> full empty reset while Today is active must disable both day steppers
+    const emptyById = runDashboard(
+      genHTML([rec1, rec2], DEFAULT_COST, { live: true, initialEtag: '"v1"', initialCursor: "inst:1:2" }),
+      async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => '"v2"' },
+        json: async () => ({ mode: "full", cursor: "inst:2:0", records: [] }),
+      }),
+    )
+    emptyById.get("presetToday")!.dispatch("click")
+    emptyById.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(emptyById.get("dayPrev")!.disabled).toBe(true)
+    expect(emptyById.get("dayNext")!.disabled).toBe(true)
+
+    // Case B: empty -> delta with non-matching facet filter must still un-disable heatmap & update Reset badge
+    const deltaById = runDashboard(
+      genHTML([], DEFAULT_COST, { live: true, initialEtag: '"v0"', initialCursor: "inst:1:0" }),
+      async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => '"v1"' },
+        json: async () => ({ mode: "delta", cursor: "inst:1:1", records: [rec1] }),
+      }),
+    )
+    deltaById.get("filterScope")!.value = "child"
+    deltaById.get("filterScope")!.dispatch("change")
+    deltaById.get("presetToday")!.dispatch("click")
+    expect(deltaById.get("filterReset")!.textContent).toBe("Reset (1)")
+    expect(deltaById.get("heatmapGrid")!.innerHTML).toContain("disabled")
+
+    deltaById.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(deltaById.get("heatmapGrid")!.innerHTML).not.toContain("disabled")
+    expect(deltaById.get("filterReset")!.textContent).toBe("Reset (2)")
+
+    // Case C: malformed-date-only full reset clears stale date inputs so later valid delta isn't hidden
+    const badRec = JSON.parse(rec({ messageKey: "s1:bad", created: "not-a-date" }))
+    const laterRec = JSON.parse(rec({ messageKey: "s1:m5", scope: "main", created: "2026-12-05T10:00:00.000+00:00" }))
+    let malCall = 0
+    const malById = runDashboard(
+      genHTML([rec1, rec2], DEFAULT_COST, { live: true, initialEtag: '"v1"', initialCursor: "inst:1:2" }),
+      async () => {
+        malCall++
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => `"v${malCall + 1}"` },
+          json: async () =>
+            malCall === 1
+              ? { mode: "full", cursor: "inst:2:1", records: [badRec] }
+              : { mode: "delta", cursor: "inst:2:2", records: [laterRec] },
+        }
+      },
+    )
+    malById.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(malById.get("filterDateFrom")!.value).toBe("")
+    expect(malById.get("filterDateTo")!.value).toBe("")
+    malById.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(malById.get("filterDateFrom")!.value).toBe("2026-12-05")
+    expect(malById.get("subtitle")!.textContent).toContain("1 records (filtered)")
+
+    // Case D: Last N with empty #filterLastDays + empty full reset still disables day steppers
+    const lastNById = runDashboard(
+      genHTML([rec1, rec2], DEFAULT_COST, { live: true, initialEtag: '"v1"', initialCursor: "inst:1:2" }),
+      async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => '"v2"' },
+        json: async () => ({ mode: "full", cursor: "inst:2:0", records: [] }),
+      }),
+    )
+    lastNById.get("presetLastN")!.dispatch("click")
+    lastNById.get("filterLastDays")!.value = ""
+    lastNById.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(lastNById.get("dayPrev")!.disabled).toBe(true)
+    expect(lastNById.get("dayNext")!.disabled).toBe(true)
+
+    // Case E: non-matching delta expanding fullMaxDate under custom preset updates #filterReset badge
+    const customById = runDashboard(
+      genHTML([rec1], DEFAULT_COST, { live: true, initialEtag: '"v1"', initialCursor: "inst:1:1" }),
+      async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => '"v2"' },
+        json: async () => ({ mode: "delta", cursor: "inst:1:2", records: [laterRec] }),
+      }),
+    )
+    customById.get("filterScope")!.value = "child"
+    customById.get("filterScope")!.dispatch("change")
+    customById.get("filterDateTo")!.value = "2026-12-01"
+    customById.get("filterDateTo")!.dispatch("change")
+    expect(customById.get("filterReset")!.textContent).toBe("Reset (1)")
+    customById.get("btnRefresh")!.dispatch("click")
+    await Bun.sleep(10)
+    expect(customById.get("filterReset")!.textContent).toBe("Reset (2)")
   })
 })

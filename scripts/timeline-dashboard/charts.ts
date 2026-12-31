@@ -14,7 +14,7 @@ export type ChartInstance = {
   update: (mode?: string) => void
 }
 
-export type ChartCtor = new (ctx: unknown, config: unknown) => ChartInstance
+export type ChartCtor = new (ctx: CanvasRenderingContext2D, config: unknown) => ChartInstance
 
 declare const Chart: ChartCtor | undefined
 
@@ -22,11 +22,24 @@ export function chartAvailable(): boolean {
   return typeof Chart !== "undefined"
 }
 
-function chartCtx(id: string): unknown {
+function chartCtx(id: string): CanvasRenderingContext2D | null {
   try {
     return (document.getElementById(id) as HTMLCanvasElement | null)?.getContext("2d") ?? null
   } catch {
     return null
+  }
+}
+
+function baseChartOptions(scales: Record<string, unknown>): Record<string, unknown> {
+  return {
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: false,
+    scales: {
+      x: { ticks: { color: "#8b949e", maxRotation: 45, maxTicksLimit: 20 }, grid: { color: "#21262d" } },
+      ...scales,
+    },
+    plugins: { legend: { labels: { color: "#e6edf3", boxWidth: 12, padding: 12 } } },
   }
 }
 
@@ -37,8 +50,7 @@ export function createDashboardCharts(getCostDisplay: () => CostDisplayState): {
   let chartHitCost: ChartInstance | null = null
   let chartDuration: ChartInstance | null = null
 
-  function buildTokenChart(series: ChartSeries, stacked: boolean): void {
-    if (!chartAvailable() || !Chart) return
+  function buildTokenChart(Ctor: ChartCtor, series: ChartSeries, stacked: boolean): void {
     const ctx = chartCtx("chartTokens")
     if (!ctx) return
     if (chartTokens) {
@@ -51,7 +63,7 @@ export function createDashboardCharts(getCostDisplay: () => CostDisplayState): {
       chartTokens.update("none")
       return
     }
-    chartTokens = new Chart(ctx, {
+    chartTokens = new Ctor(ctx, {
       type: "bar",
       data: {
         labels: series.labels,
@@ -62,21 +74,13 @@ export function createDashboardCharts(getCostDisplay: () => CostDisplayState): {
           { label: "Cache Write", data: series.dCw, backgroundColor: "#a371f780", borderColor: "#a371f7", borderWidth: 1 },
         ],
       },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: false,
-        scales: {
-          x: { ticks: { color: "#8b949e", maxRotation: 45, maxTicksLimit: 20 }, grid: { color: "#21262d" } },
-          y: { stacked, beginAtZero: true, ticks: { color: "#8b949e" }, grid: { color: "#21262d" } },
-        },
-        plugins: { legend: { labels: { color: "#e6edf3", boxWidth: 12, padding: 12 } } },
-      },
+      options: baseChartOptions({
+        y: { stacked, beginAtZero: true, ticks: { color: "#8b949e" }, grid: { color: "#21262d" } },
+      }),
     })
   }
 
-  function buildHitCostChart(series: ChartSeries): void {
-    if (!chartAvailable() || !Chart) return
+  function buildHitCostChart(Ctor: ChartCtor, series: ChartSeries): void {
     const ctx = chartCtx("chartHitCost")
     if (!ctx) return
     const costLabel = getCostDisplay().chartLabel
@@ -89,7 +93,7 @@ export function createDashboardCharts(getCostDisplay: () => CostDisplayState): {
       chartHitCost.update("none")
       return
     }
-    chartHitCost = new Chart(ctx, {
+    chartHitCost = new Ctor(ctx, {
       type: "line",
       data: {
         labels: series.labels,
@@ -118,37 +122,29 @@ export function createDashboardCharts(getCostDisplay: () => CostDisplayState): {
           },
         ],
       },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: false,
-        scales: {
-          x: { ticks: { color: "#8b949e", maxRotation: 45, maxTicksLimit: 20 }, grid: { color: "#21262d" } },
-          y: {
-            type: "linear",
-            position: "left",
-            min: 0,
-            max: 100,
-            ticks: { color: "#3fb950" },
-            grid: { color: "#21262d" },
-            title: { display: true, text: "Hit %", color: "#3fb950" },
-          },
-          y1: {
-            type: "linear",
-            position: "right",
-            suggestedMin: 0,
-            ticks: { color: "#f85149" },
-            grid: { display: false },
-            title: { display: true, text: costLabel, color: "#f85149" },
-          },
+      options: baseChartOptions({
+        y: {
+          type: "linear",
+          position: "left",
+          min: 0,
+          max: 100,
+          ticks: { color: "#3fb950" },
+          grid: { color: "#21262d" },
+          title: { display: true, text: "Hit %", color: "#3fb950" },
         },
-        plugins: { legend: { labels: { color: "#e6edf3", boxWidth: 12, padding: 12 } } },
-      },
+        y1: {
+          type: "linear",
+          position: "right",
+          suggestedMin: 0,
+          ticks: { color: "#f85149" },
+          grid: { display: false },
+          title: { display: true, text: costLabel, color: "#f85149" },
+        },
+      }),
     })
   }
 
-  function buildDurationChart(series: ChartSeries): void {
-    if (!chartAvailable() || !Chart) return
+  function buildDurationChart(Ctor: ChartCtor, series: ChartSeries): void {
     const ctx = chartCtx("chartDuration")
     if (!ctx) return
     if (chartDuration) {
@@ -157,7 +153,7 @@ export function createDashboardCharts(getCostDisplay: () => CostDisplayState): {
       chartDuration.update("none")
       return
     }
-    chartDuration = new Chart(ctx, {
+    chartDuration = new Ctor(ctx, {
       type: "bar",
       data: {
         labels: series.labels,
@@ -165,24 +161,18 @@ export function createDashboardCharts(getCostDisplay: () => CostDisplayState): {
           { label: "Duration (ms)", data: series.dDur, backgroundColor: "#58a6ff80", borderColor: "#58a6ff", borderWidth: 1 },
         ],
       },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: false,
-        scales: {
-          x: { ticks: { color: "#8b949e", maxRotation: 45, maxTicksLimit: 20 }, grid: { color: "#21262d" } },
-          y: { beginAtZero: true, ticks: { color: "#8b949e" }, grid: { color: "#21262d" } },
-        },
-        plugins: { legend: { labels: { color: "#e6edf3", boxWidth: 12, padding: 12 } } },
-      },
+      options: baseChartOptions({
+        y: { beginAtZero: true, ticks: { color: "#8b949e" }, grid: { color: "#21262d" } },
+      }),
     })
   }
 
   return {
     render(series: ChartSeries, stacked: boolean) {
-      buildTokenChart(series, stacked)
-      buildHitCostChart(series)
-      buildDurationChart(series)
+      if (!chartAvailable() || !Chart) return
+      buildTokenChart(Chart, series, stacked)
+      buildHitCostChart(Chart, series)
+      buildDurationChart(Chart, series)
     },
   }
 }

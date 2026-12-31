@@ -8,6 +8,7 @@ import {
   uniqueSortedDates,
 } from "../scripts/timeline-dashboard/date-utils.ts"
 import { buildHeatmapView } from "../scripts/timeline-dashboard/heatmap.ts"
+import { mergeDeltaRecords } from "../scripts/timeline-dashboard/live.ts"
 import {
   MAX_CHART_POINTS,
   aggregateHeatmapDays,
@@ -16,6 +17,7 @@ import {
   fmtCost,
   heatmapHitLevel,
 } from "../scripts/timeline-dashboard/metrics.ts"
+import { formatSubtitleText, renderModelMixView, renderSummaryHtml } from "../scripts/timeline-dashboard/summary.ts"
 import { renderDetailTableHtml, sortDetailRows } from "../scripts/timeline-dashboard/tables.ts"
 import type { LlmCallRecord } from "../src/timeline/types.ts"
 
@@ -316,6 +318,17 @@ describe("timeline-dashboard/heatmap & tables (pure TS)", () => {
     ).toEqual(["m1", "m2"])
     expect(ensureCostDisplay({ decimals: Number.POSITIVE_INFINITY, minDisplay: Number.POSITIVE_INFINITY }).decimals).toBe(3)
     expect(ensureCostDisplay({ decimals: Number.POSITIVE_INFINITY, minDisplay: Number.POSITIVE_INFINITY }).minDisplay).toBe(0.01)
+    // Decimals > 100 must fall back to preset so Number.prototype.toFixed never throws RangeError
+    const overMax = ensureCostDisplay({ currency: "USD", costUnit: "USD", decimals: 101 })
+    expect(overMax.decimals).toBe(4)
+    expect(fmtCost(0.5, overMax)).toBe("~$0.5000")
+    // Prototype currency/costUnit keys must fall back cleanly instead of resolving Object.prototype
+    const protoCost = ensureCostDisplay({ currency: "toString", costUnit: "constructor" })
+    expect(protoCost.currency).toBe("CNY")
+    expect(protoCost.costUnit).toBe("USD")
+    expect(protoCost.symbol).toBe("¥")
+    expect(protoCost.decimals).toBe(3)
+    expect(fmtCost(1.23456, protoCost)).toMatch(/^~¥/)
 
     const html = renderDetailTableHtml({
       data: [r1, r2],
@@ -326,5 +339,34 @@ describe("timeline-dashboard/heatmap & tables (pure TS)", () => {
     })
     expect(html).toContain('class="dr open" data-key="m1"')
     expect(html).toContain('class="dr" data-key="m2"')
+  })
+
+  test("mergeDeltaRecords reuses mergeRecordInto, keeps indexByKey consistent after sort, and summary renders cleanly", () => {
+    const complete = sampleRecord({ messageKey: "ses_1:m2", isComplete: true, output: 120, created: "2026-06-15T10:02:00.000Z", completedAt: "2026-06-15T10:02:01.000Z", recordedAt: "2026-06-15T10:02:02.000Z" })
+    const staleIncomplete = sampleRecord({ messageKey: "ses_1:m2", isComplete: false, output: 10, created: "2026-06-15T10:02:00.000Z", completedAt: "2026-06-15T10:02:01.000Z", recordedAt: "2026-06-15T10:02:05.000Z" })
+    const earlier = sampleRecord({ messageKey: "ses_1:m1", isComplete: true, output: 80, created: "2026-06-15T10:01:00.000Z", completedAt: "2026-06-15T10:01:01.000Z", recordedAt: "2026-06-15T10:01:02.000Z" })
+    const updatedM2 = sampleRecord({ messageKey: "ses_1:m2", isComplete: true, output: 240, created: "2026-06-15T10:02:00.000Z", completedAt: "2026-06-15T10:02:01.000Z", recordedAt: "2026-06-15T10:02:09.000Z" })
+    const records = [complete]
+    const index = new Map<string, number>([["ses_1:m2", 0]])
+
+    const ignored = mergeDeltaRecords(records, index, [staleIncomplete])
+    expect(ignored.changed).toBe(false)
+    expect(records[0]!.output).toBe(120)
+
+    // Out-of-order insert forces sort and must rebuild indexByKey so subsequent update hits m2, not m1
+    const inserted = mergeDeltaRecords(records, index, [earlier])
+    expect(inserted.changed).toBe(true)
+    expect(records.map((r) => r.messageKey)).toEqual(["ses_1:m1", "ses_1:m2"])
+    expect(index.get("ses_1:m1")).toBe(0)
+    expect(index.get("ses_1:m2")).toBe(1)
+
+    const updated = mergeDeltaRecords(records, index, [updatedM2])
+    expect(updated.replaced).toBe(true)
+    expect(records.map((r) => `${r.messageKey}:${r.output}`)).toEqual(["ses_1:m1:80", "ses_1:m2:240"])
+
+    const cost = ensureCostDisplay({ currency: "USD", costUnit: "USD", rate: 1, symbol: "$", decimals: 2, minDisplay: 0.01 })
+    expect(renderSummaryHtml(records, cost)).toContain("Records")
+    expect(renderModelMixView(records).metaText).toContain("1 model")
+    expect(formatSubtitleText([], 0, true)).toBe("0 records — waiting for timeline logs...")
   })
 })

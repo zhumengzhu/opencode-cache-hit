@@ -3,7 +3,7 @@
  * the bundled browser client.
  */
 
-export function isValidDayStr(s: string): boolean {
+export function isValidDayStr(s: unknown): s is string {
   if (typeof s !== "string") return false
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false
   const y = Number(s.slice(0, 4))
@@ -18,6 +18,10 @@ export function recordDayStr(r: { created?: unknown } | null | undefined): strin
   if (r.created.length > 10 && r.created[10] !== "T") return ""
   const d = r.created.slice(0, 10)
   return isValidDayStr(d) ? d : ""
+}
+
+export function recordSortKey(r: { completedAt?: string; created?: string }): number {
+  return Date.parse(r.completedAt || r.created || "") || 0
 }
 
 export function uniqueSortedDates(records: ReadonlyArray<{ created?: unknown }>): string[] {

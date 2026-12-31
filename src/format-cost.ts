@@ -38,31 +38,36 @@ export function resolveExchangeRate(cfg: CostDisplayConfig): number {
   return 1
 }
 
+function isCurrencyCode(code: unknown): code is CurrencyCode {
+  return typeof code === "string" && Object.prototype.hasOwnProperty.call(CURRENCY_PRESETS, code)
+}
+
 export function normalizeCostDisplay(raw: unknown): CostDisplayConfig {
   if (!raw || typeof raw !== "object") return structuredClone(DEFAULT_COST_DISPLAY)
   const o = raw as Record<string, unknown>
-  const currency =
-    typeof o.currency === "string" && o.currency in CURRENCY_PRESETS
-      ? (o.currency as CurrencyCode)
-      : DEFAULT_COST_DISPLAY.currency
+  const currency = isCurrencyCode(o.currency) ? o.currency : DEFAULT_COST_DISPLAY.currency
 
   const cfg: CostDisplayConfig = { currency }
 
   if (typeof o.symbol === "string" && o.symbol.length > 0) cfg.symbol = o.symbol
-  if (typeof o.decimals === "number" && o.decimals >= 0) cfg.decimals = o.decimals
-  if (typeof o.minDisplay === "number" && o.minDisplay > 0) cfg.minDisplay = o.minDisplay
-
-  if (typeof o.costUnit === "string" && o.costUnit in CURRENCY_PRESETS) {
-    cfg.costUnit = o.costUnit as CurrencyCode
+  if (typeof o.decimals === "number" && Number.isFinite(o.decimals) && o.decimals >= 0 && o.decimals <= 100) {
+    cfg.decimals = Math.trunc(o.decimals)
+  }
+  if (typeof o.minDisplay === "number" && Number.isFinite(o.minDisplay) && o.minDisplay > 0) {
+    cfg.minDisplay = o.minDisplay
   }
 
-  if (typeof o.rate === "number" && o.rate > 0) cfg.rate = o.rate
+  if (isCurrencyCode(o.costUnit)) {
+    cfg.costUnit = o.costUnit
+  }
+
+  if (typeof o.rate === "number" && Number.isFinite(o.rate) && o.rate > 0) cfg.rate = o.rate
 
   const c = o.convert
   if (c && typeof c === "object") {
     const co = c as Record<string, unknown>
-    if (typeof co.from === "string" && co.from in CURRENCY_PRESETS && typeof co.rate === "number" && co.rate > 0) {
-      cfg.convert = { from: co.from as CurrencyCode, rate: co.rate }
+    if (isCurrencyCode(co.from) && typeof co.rate === "number" && Number.isFinite(co.rate) && co.rate > 0) {
+      cfg.convert = { from: co.from, rate: co.rate }
     }
   }
 
@@ -89,7 +94,7 @@ export type CostDisplayEmbed = {
 }
 
 function currencyOrDefault(code: unknown): CurrencyCode {
-  return typeof code === "string" && code in CURRENCY_PRESETS ? (code as CurrencyCode) : DEFAULT_COST_DISPLAY.currency
+  return isCurrencyCode(code) ? code : DEFAULT_COST_DISPLAY.currency
 }
 
 /** Guarantee finite rate/symbol/decimals for HTML embed + Chart.js. */
@@ -104,8 +109,11 @@ export function sanitizeCostDisplayEmbed(embed: CostDisplayEmbed): CostDisplayEm
   const symbol =
     typeof embed.symbol === "string" && embed.symbol.length > 0 ? embed.symbol : preset.symbol
   const decimals =
-    typeof embed.decimals === "number" && embed.decimals >= 0 && Number.isFinite(embed.decimals)
-      ? embed.decimals
+    typeof embed.decimals === "number" &&
+    Number.isFinite(embed.decimals) &&
+    embed.decimals >= 0 &&
+    embed.decimals <= 100
+      ? Math.trunc(embed.decimals)
       : preset.decimals
   const minDisplay =
     typeof embed.minDisplay === "number" && embed.minDisplay > 0 && Number.isFinite(embed.minDisplay)

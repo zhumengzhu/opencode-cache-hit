@@ -34,7 +34,7 @@ import type { LlmCallRecord } from "../src/timeline/types.ts"
 import type { ProviderInfo } from "../src/types.ts"
 import { parseJsonc } from "../src/jsonc.ts"
 import { CLIENT_BUNDLE_JS } from "./timeline-dashboard/client-bundle.ts"
-import { isValidDayStr } from "./timeline-dashboard/date-utils.ts"
+import { isValidDayStr, recordSortKey } from "./timeline-dashboard/date-utils.ts"
 
 export { isValidDayStr }
 
@@ -302,8 +302,7 @@ export function isValidRecord(v: unknown): v is LlmCallRecord {
 }
 
 export function sortKey(r: LlmCallRecord): number {
-  const ts = r.completedAt ?? r.created
-  return new Date(ts).getTime() || 0
+  return recordSortKey(r)
 }
 
 export function parseRecordLines(

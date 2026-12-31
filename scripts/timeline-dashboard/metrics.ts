@@ -1,3 +1,4 @@
+import { CURRENCY_PRESETS, type CostDisplayEmbed, normalizeCostDisplayEmbed } from "../../src/format-cost.ts"
 import type { LlmCallRecord } from "../../src/timeline/types.ts"
 import { recordDayStr } from "./date-utils.ts"
 
@@ -16,16 +17,7 @@ export const MODEL_COLORS = [
   "#ff7b72",
 ] as const
 
-export type CostDisplayState = {
-  currency: string
-  costUnit: string
-  rate: number
-  symbol: string
-  decimals: number
-  minDisplay: number
-  chartLabel: string
-  costNote: string
-}
+export type CostDisplayState = CostDisplayEmbed
 
 export type ChartSeries = {
   labels: string[]
@@ -50,9 +42,13 @@ export type HeatmapTotals = HeatmapDayStat & {
   activeDays: number
 }
 
-export function fmtTtft(ms: number | null | undefined): string {
+function fmtMs(ms: number | null | undefined): string {
   if (ms == null) return "-"
   return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
+}
+
+export function fmtTtft(ms: number | null | undefined): string {
+  return fmtMs(ms)
 }
 
 export function fmtTps(v: number | null | undefined): string {
@@ -66,8 +62,7 @@ export function fmtTpot(v: number | null | undefined): string {
 }
 
 export function fmtDur(ms: number | null | undefined): string {
-  if (ms == null) return "-"
-  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
+  return fmtMs(ms)
 }
 
 export function esc(s: unknown): string {
@@ -84,36 +79,35 @@ export function shortSession(id: string | null | undefined): string {
 }
 
 export function ensureCostDisplay(raw: unknown): CostDisplayState {
-  const d: CostDisplayState = {
-    currency: "CNY",
-    costUnit: "USD",
-    rate: 6.77,
-    symbol: "¥",
-    decimals: 3,
-    minDisplay: 0.01,
-    chartLabel: "Cost (¥)",
-    costNote: "JSONL cost is USD; displayed as CNY @ 6.77",
+  const base = normalizeCostDisplayEmbed(raw)
+  const preset = CURRENCY_PRESETS[base.currency]
+  const decimals =
+    Number.isFinite(base.decimals) && base.decimals >= 0 && base.decimals <= 100
+      ? Math.trunc(base.decimals)
+      : preset.decimals
+  if (!raw || typeof raw !== "object") {
+    return { ...base, decimals }
   }
-  if (!raw || typeof raw !== "object") return d
   const o = raw as Record<string, unknown>
-  let rate = Number(o.rate)
-  if (!Number.isFinite(rate) || rate <= 0) rate = d.rate
   return {
-    currency: typeof o.currency === "string" && o.currency ? o.currency : d.currency,
-    costUnit: typeof o.costUnit === "string" && o.costUnit ? o.costUnit : d.costUnit,
-    rate,
-    symbol: typeof o.symbol === "string" && o.symbol ? o.symbol : d.symbol,
-    decimals:
-      typeof o.decimals === "number" && Number.isFinite(o.decimals) && o.decimals >= 0
-        ? o.decimals
-        : d.decimals,
-    minDisplay:
-      typeof o.minDisplay === "number" && Number.isFinite(o.minDisplay) && o.minDisplay > 0
-        ? o.minDisplay
-        : d.minDisplay,
-    chartLabel: typeof o.chartLabel === "string" && o.chartLabel ? o.chartLabel : d.chartLabel,
-    costNote: typeof o.costNote === "string" ? o.costNote : d.costNote,
+    ...base,
+    decimals,
+    chartLabel: typeof o.chartLabel === "string" && o.chartLabel ? o.chartLabel : base.chartLabel,
+    costNote: typeof o.costNote === "string" ? o.costNote : base.costNote,
   }
+}
+
+export function costDisplayEqual(a: CostDisplayState, b: CostDisplayState): boolean {
+  return (
+    a.currency === b.currency &&
+    a.costUnit === b.costUnit &&
+    a.rate === b.rate &&
+    a.symbol === b.symbol &&
+    a.decimals === b.decimals &&
+    a.minDisplay === b.minDisplay &&
+    a.chartLabel === b.chartLabel &&
+    a.costNote === b.costNote
+  )
 }
 
 export function convertCost(amount: number, cost: CostDisplayState): number {
