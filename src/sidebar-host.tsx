@@ -5,11 +5,8 @@ import { createCostFormatter, createRateFormatter } from "./format-cost.ts"
 import type { PluginRuntime } from "./plugin-runtime.ts"
 import type { AssistantMessage, SessionSnapshot, SubAgentSummary, TuiApi } from "./types.ts"
 import {
-  isCompleteDirectHistory,
   loadSessionMessages,
   mergeHistoryMessage,
-  previewStickyHistory,
-  reconcileStickyHistory,
   type SessionMessageLoadStatus,
 } from "./session-messages.ts"
 import {
@@ -110,12 +107,10 @@ export function CacheHitSidebarHost(props: {
     return props.api.state.session.messages(sid) ?? []
   })
 
-  const stickyStore = runtime.stickyStore
-
   const loadHistory = (sid: string) => {
     const generation = ++historyLoadGeneration
     const mirror = untrack(mainMessages)
-    setHistoryMessages(sid ? previewStickyHistory(stickyStore, sid, mirror) : [])
+    setHistoryMessages(runtime.previewSessionHistory(sid, mirror))
     // Reset to "complete" so a session switch does not carry over the previous
     // session's "capped"/"unavailable" status (which would flash the hint until
     // the new load settles). The real status is set when the request completes.
@@ -125,18 +120,20 @@ export function CacheHitSidebarHost(props: {
       client: props.api.client.session,
       sessionId: sid,
       fallback: mirror,
-    }).then((result) => {
+    }).then(async (result) => {
       if (generation !== historyLoadGeneration) return
-      const merged = reconcileStickyHistory(
-        stickyStore,
-        sid,
-        result.messages,
-        isCompleteDirectHistory(result),
-      )
+      const merged = await runtime.reconcileSessionHistory(sid, result, {
+        mainHasStats: mainSessionHasStats(untrack(mainSnap)),
+        isStale: () => generation !== historyLoadGeneration,
+      })
+      if (!merged || generation !== historyLoadGeneration) return
       setHistoryMessages(merged)
       setHistoryStatus(result.status)
     })
   }
+  onCleanup(() => {
+    historyLoadGeneration++
+  })
 
   const subAgentList = createMemo(() => {
     void refreshTick()

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { assistantMessageToRecord, recordToAssistantMessage } from "../src/timeline/records.ts"
 import {
   getStickyHistory,
   hasMessageUsage,
@@ -367,5 +368,183 @@ describe("sticky message storage and live merge", () => {
       }
       expect(reconcileStickyHistory(store, "s1", [badRow], true)).toEqual([validZeroBilling])
     }
+  })
+
+  test("preserves cached usage when server mixes tokenless replay rows with newer live turns", () => {
+    const store: StickyHistoryStore = new Map()
+    recordLiveStickyMessage(store, "s1", rich)
+    const tokenlessReplay: AssistantMessage = {
+      id: rich.id,
+      role: "assistant",
+      modelID: "m1",
+      providerID: "p1",
+      time: { created: 1000, completed: 2000 },
+    }
+    const liveTurn2: AssistantMessage = {
+      ...rich,
+      id: "msg_live_2",
+      time: { created: 10_000, completed: 12_000 },
+      tokens: { input: 50, output: 80, reasoning: 0, cache: { read: 450, write: 0 } },
+      cost: 0.1,
+    }
+    expect(reconcileStickyHistory(store, "s1", [tokenlessReplay, liveTurn2], true)).toEqual([
+      rich,
+      liveTurn2,
+    ])
+
+    const liveTurn2Updated = { ...liveTurn2, cost: 0.12 }
+    expect(reconcileStickyHistory(store, "s1", [tokenlessReplay, liveTurn2Updated], true)).toEqual([
+      rich,
+      liveTurn2Updated,
+    ])
+  })
+
+  test("backfill merges as confirmed rows: enriches matching server rows and never resurrects offline deletes on complete snapshots", () => {
+    const store: StickyHistoryStore = new Map()
+    const deleted: AssistantMessage = {
+      ...rich,
+      id: "msg_deleted",
+      time: { created: 500, completed: 800 },
+    }
+    const keptDisk: AssistantMessage = {
+      ...rich,
+      id: "msg_kept",
+      time: { created: 1000, completed: 2000 },
+    }
+    const keptTokenless: AssistantMessage = {
+      id: "msg_kept",
+      role: "assistant",
+      modelID: "m1",
+      providerID: "p1",
+      time: { created: 1000, completed: 2000 },
+    }
+
+    // Complete server history has only msg_kept (msg_deleted was deleted offline):
+    // msg_kept is enriched, msg_deleted is never resurrected across complete reconciles.
+    expect(
+      reconcileStickyHistory(store, "s1", [keptTokenless], true, { backfill: [deleted, keptDisk] }),
+    ).toEqual([keptDisk])
+    expect(reconcileStickyHistory(store, "s1", [keptTokenless], true)).toEqual([keptDisk])
+
+    // Incomplete snapshot (e.g. capped history) retains missing backfill as confirmed
+    // (`pending: false`), then a subsequent complete snapshot prunes it cleanly.
+    const cappedStore: StickyHistoryStore = new Map()
+    expect(
+      reconcileStickyHistory(cappedStore, "s1", [keptTokenless], false, { backfill: [deleted, keptDisk] }),
+    ).toEqual([deleted, keptDisk])
+    expect(reconcileStickyHistory(cappedStore, "s1", [keptTokenless], true)).toEqual([keptDisk])
+  })
+
+  test("cold-start input-only server stub is filtered when backfill restores mature row", () => {
+    const store: StickyHistoryStore = new Map()
+    const diskRow: AssistantMessage = {
+      ...rich,
+      id: "msg_1",
+      time: { created: 1000, completed: 2000 },
+    }
+    const serverStub: AssistantMessage = {
+      id: "msg_1",
+      role: "assistant",
+      modelID: "stub-model",
+      providerID: "stub",
+      time: { created: 1000, completed: 2000 },
+      tokens: { input: 261_300, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    }
+    const unmatchedNewerStub: AssistantMessage = {
+      id: "msg_stub_2",
+      role: "assistant",
+      modelID: "stub-model",
+      providerID: "stub",
+      time: { created: 9000, completed: 9000 },
+      tokens: { input: 261_300, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    }
+    expect(
+      reconcileStickyHistory(store, "s1", [serverStub, unmatchedNewerStub], true, { backfill: [diskRow] }),
+    ).toEqual([diskRow])
+  })
+
+  test("round-trips id-less message with agent through timeline record without double-counting", () => {
+    const live: AssistantMessage = {
+      role: "assistant",
+      modelID: "gpt-4",
+      providerID: "openai",
+      agent: "build",
+      time: { created: 1_700_000_000_123, completed: 1_700_000_002_123 },
+      tokens: { input: 100, output: 200, reasoning: 0, cache: { read: 800, write: 0 } },
+      cost: 0.25,
+    }
+    const disk = recordToAssistantMessage(
+      assistantMessageToRecord(live, "s1", "s1", "main", 1_700_000_002_200)!,
+    )!
+    const replay: AssistantMessage = {
+      role: "assistant",
+      modelID: "gpt-4",
+      providerID: "openai",
+      agent: "build",
+      finish: "stop",
+      time: { created: 1_700_000_000_123, completed: 1_700_000_002_123 },
+    }
+    const completeMerged = reconcileStickyHistory(new Map(), "s1", [replay], true, { backfill: [disk] })
+    expect(completeMerged).toEqual([disk])
+    const cappedMerged = reconcileStickyHistory(new Map(), "s1", [replay], false, { backfill: [disk] })
+    expect(cappedMerged).toEqual([disk])
+  })
+
+  test("retains disk backfill on complete snapshots when ACP replays synthetic-ID tokenless or input-only rows", () => {
+    const store = new Map()
+    const diskLive: AssistantMessage = {
+      id: "msg_c_live",
+      role: "assistant",
+      modelID: "gamma-acp",
+      providerID: "acp",
+      time: { created: 1000, completed: 2000 },
+      tokens: { input: 200, output: 300, reasoning: 0, cache: { read: 800, write: 0 } },
+      cost: 0.4,
+    }
+    const syntheticReplay: AssistantMessage = {
+      id: "msg_rep_a_1",
+      role: "assistant",
+      modelID: "gemini-4-neon-high",
+      providerID: "gemini-4-neon-high",
+      finish: "stop",
+      time: { created: 5000, completed: 5000 },
+    }
+    const restored = reconcileStickyHistory(store, "s1", [syntheticReplay], true, {
+      backfill: [diskLive],
+    })
+    expect(restored.map((m) => m.id)).toEqual(["msg_c_live", "msg_rep_a_1"])
+    expect(restored[0]?.tokens?.cache?.read).toBe(800)
+
+    // Subsequent complete snapshot after a new live turn must keep diskLive alongside postTurn.
+    const postTurn: AssistantMessage = {
+      id: "msg_c_post",
+      role: "assistant",
+      modelID: "gamma-acp",
+      providerID: "acp",
+      time: { created: 6000, completed: 7000 },
+      tokens: { input: 100, output: 200, reasoning: 0, cache: { read: 900, write: 0 } },
+      cost: 0.6,
+    }
+    const afterPost = reconcileStickyHistory(store, "s1", [syntheticReplay, postTurn], true, {
+      backfill: [diskLive, postTurn],
+    })
+    expect(afterPost.map((m) => m.id)).toEqual(["msg_c_live", "msg_rep_a_1", "msg_c_post"])
+
+    // Synthetic-ID input-only context stub newer than diskLive is filtered while diskLive is restored.
+    const stubStore = new Map()
+    const syntheticStub: AssistantMessage = {
+      id: "msg_rep_bg_home",
+      role: "assistant",
+      modelID: "stub-model",
+      providerID: "stub",
+      finish: "stop",
+      time: { created: 5000, completed: 5000 },
+      tokens: { input: 261_300, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    }
+    const stubRestored = reconcileStickyHistory(stubStore, "s2", [syntheticStub], true, {
+      backfill: [diskLive],
+    })
+    expect(stubRestored.map((m) => m.id)).toEqual(["msg_c_live"])
+    expect(stubRestored[0]?.tokens?.cache?.read).toBe(800)
   })
 })

@@ -59,6 +59,10 @@ const ADDITIVE_SESSION_FIELDS = ["input", "output", "reasoning", "cacheRead", "c
 /**
  * Reconcile the DB-level session aggregate against message-derived totals.
  * - No base stats → messages are the only source.
+ * - An input-only `cost: 0` context stub (`input > 0` with zero output/reasoning/cache/cost,
+ *   no usage-bearing messages, and at least one completed tokenless replay row) is rejected
+ *   in favor of message totals so ACP context-window occupancy never renders as uncached miss
+ *   tokens, while preserving legitimate `cost: 0` input-only or pre-load sessions.
  * - A message source that exceeds the base in ANY additive field proves the
  *   base is stale/incomplete, so the whole message snapshot wins rather than
  *   mixing fields from two snapshots. An incomplete history can still provide
@@ -74,8 +78,10 @@ const ADDITIVE_SESSION_FIELDS = ["input", "output", "reasoning", "cacheRead", "c
 export function reconcileMainSessionSnapshot(
   base: SessionSnapshot,
   messageTotals: SessionSnapshot,
+  messagesOrSummary: readonly AssistantMessage[] | HistoryUsageSummary,
 ): SessionSnapshot {
   if (!mainSessionHasStats(base)) return messageTotals
+  if (isInputOnlyContextStub(base, messagesOrSummary)) return messageTotals
   const staleBase = ADDITIVE_SESSION_FIELDS.some(
     (field) => messageTotals[field] > base[field] + 1e-9,
   )
@@ -193,6 +199,87 @@ export function messageHasUsage(msg: AssistantMessage): boolean {
     (t?.cache?.write ?? 0) > 0 ||
     (msg.cost ?? 0) > 0
   )
+}
+
+const ABORTED_OR_ERROR_FINISHES = new Set(["error", "abort", "cancelled"])
+
+export type HistoryUsageSummary = {
+  hasUsage: boolean
+  hasNonInputUsage: boolean
+  hasContextTokens: boolean
+  hasStickyWorthy: boolean
+  hasCompletedTokenlessReplay: boolean
+}
+
+/** True when at least one interactive assistant message carries non-zero token or cost usage. */
+export function hasMessageUsage(messages: readonly AssistantMessage[]): boolean {
+  return messages.some(messageHasUsage)
+}
+
+/** True when a completed interactive assistant row carries neither tokens, cost, nor contextTokens (and did not fail/abort). */
+export function isCompletedTokenlessReplay(msg: AssistantMessage): boolean {
+  return (
+    msg.role === "assistant" &&
+    isInteractiveAssistantMessage(msg) &&
+    msg.time?.completed !== undefined &&
+    !messageHasUsage(msg) &&
+    validContextTokens(msg.contextTokens) === undefined &&
+    !ABORTED_OR_ERROR_FINISHES.has(msg.finish ?? "")
+  )
+}
+
+/** Single-pass summary of interactive assistant usage/replay flags across a message list. */
+export function summarizeHistoryUsage(messages: readonly AssistantMessage[]): HistoryUsageSummary {
+  let hasUsage = false
+  let hasNonInputUsage = false
+  let hasContextTokens = false
+  let hasCompletedTokenlessReplay = false
+
+  for (const msg of messages) {
+    if (msg.role !== "assistant" || !isInteractiveAssistantMessage(msg)) continue
+    const nonInput = messageHasNonInputUsage(msg)
+    const usage = nonInput || (msg.tokens?.input ?? 0) > 0
+    const ctx = validContextTokens(msg.contextTokens) !== undefined
+    if (nonInput) hasNonInputUsage = true
+    if (usage) hasUsage = true
+    if (ctx) hasContextTokens = true
+    if (!usage && !ctx && msg.time?.completed !== undefined && !ABORTED_OR_ERROR_FINISHES.has(msg.finish ?? "")) {
+      hasCompletedTokenlessReplay = true
+    }
+  }
+
+  return {
+    hasUsage,
+    hasNonInputUsage,
+    hasContextTokens,
+    hasStickyWorthy: hasUsage || hasContextTokens,
+    hasCompletedTokenlessReplay,
+  }
+}
+
+/**
+ * True when a session aggregate reports only `input` tokens at `cost: 0`
+ * (e.g. ACP context window occupancy) with no usage-bearing messages and at
+ * least one completed tokenless replay row corroborating the cold/stub state.
+ */
+export function isInputOnlyContextStub(
+  base: SessionSnapshot,
+  messagesOrSummary: readonly AssistantMessage[] | HistoryUsageSummary,
+): boolean {
+  if (
+    base.input <= 0 ||
+    base.output !== 0 ||
+    base.reasoning !== 0 ||
+    base.cacheRead !== 0 ||
+    base.cacheWrite !== 0 ||
+    base.cost !== 0
+  ) {
+    return false
+  }
+  const summary = Array.isArray(messagesOrSummary)
+    ? summarizeHistoryUsage(messagesOrSummary)
+    : (messagesOrSummary as HistoryUsageSummary)
+  return !summary.hasUsage && summary.hasCompletedTokenlessReplay
 }
 
 /**

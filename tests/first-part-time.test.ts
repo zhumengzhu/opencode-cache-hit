@@ -47,6 +47,22 @@ describe("createFirstPartTimeTracker", () => {
     expect(t.getSource("m1")).toBe("sdk")
   })
 
+  test("seed preserves unknown source as undefined and never clobbers live tui", () => {
+    const t = createFirstPartTimeTracker()
+    expect(t.seed("m_unknown", 1500)).toBe(true)
+    expect(t.get().get("m_unknown")).toBe(1500)
+    expect(t.getSource("m_unknown")).toBeUndefined()
+
+    t.handlePart("m_live", "text", 2000, "tui")
+    expect(t.seed("m_live", 1500)).toBe(false)
+    expect(t.getSource("m_live")).toBe("tui")
+    expect(t.get().get("m_live")).toBe(2000)
+
+    expect(t.seed("m_live", 1500, "sdk")).toBe(true)
+    expect(t.getSource("m_live")).toBe("sdk")
+    expect(t.get().get("m_live")).toBe(1500)
+  })
+
   test("dispose clears state, ignores subsequent parts, and omits reset", () => {
     const t = createFirstPartTimeTracker()
     expect("reset" in t).toBe(false)

@@ -1,4 +1,4 @@
-import { validContextTokens } from "../context-tokens.ts"
+import { isFiniteNonNegative, validContextTokens } from "../context-tokens.ts"
 import { generationDurationMs, timingFromAssistantMessage } from "../message-timing.ts"
 import { isInteractiveAssistantMessage, perMessageHitPercent } from "../stats.ts"
 import type { AssistantMessage } from "../types.ts"
@@ -26,6 +26,105 @@ export function messageKeyFor(msg: AssistantMessage, sessionId: string): string 
   if (typeof id === "string" && id.length > 0) return `${sessionId}:${id}`
   const created = msg.time?.created ?? 0
   return `${sessionId}:${created}:${msg.modelID ?? ""}`
+}
+
+const isOptionalString = (value: unknown): value is string | undefined =>
+  value === undefined || typeof value === "string"
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value)
+
+/**
+ * Validate a parsed JSONL row against the `LlmCallRecord` wire contract before
+ * merging or mapping so corrupt/partial lines cannot clobber valid rows or
+ * inject non-string fields downstream.
+ */
+export function parseTimelineRecord(raw: unknown): LlmCallRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const r = raw as Record<string, unknown>
+  if (r.schema !== 1) return null
+  if (typeof r.sessionId !== "string" || r.sessionId.length === 0) return null
+  if (typeof r.rootSessionId !== "string") return null
+  if (r.scope !== "main" && r.scope !== "child") return null
+  if (typeof r.created !== "string" || !Number.isFinite(Date.parse(r.created))) return null
+  if (typeof r.messageKey !== "string") return null
+  if (!isOptionalString(r.modelId) || !isOptionalString(r.providerId)) return null
+  if (!isOptionalString(r.completedAt) || !isOptionalString(r.finish) || !isOptionalString(r.recordedAt)) {
+    return null
+  }
+  if (r.ttftSource !== undefined && typeof r.ttftSource !== "string") return null
+  for (const field of ["input", "output", "reasoning", "cacheRead", "cacheWrite", "cost"] as const) {
+    if (!isFiniteNumber(r[field])) return null
+  }
+  if (r.durationMs !== undefined && !isFiniteNumber(r.durationMs)) return null
+  if (r.ttftMs !== undefined && !isFiniteNumber(r.ttftMs)) return null
+  if (r.contextTokens !== undefined && typeof r.contextTokens !== "number") return null
+  return raw as LlmCallRecord
+}
+
+function messageIdFromRecord(record: LlmCallRecord, createdMs: number): string | undefined {
+  if (typeof record.messageKey !== "string" || record.messageKey.length === 0) return undefined
+  const prefix = `${record.sessionId}:`
+  if (!record.messageKey.startsWith(prefix)) return undefined
+  const modelId = typeof record.modelId === "string" ? record.modelId : ""
+  // Fallback keys synthesized by `messageKeyFor` when no ID existed must stay ID-less
+  // so `messageIdentity` matches server rows instead of double-counting.
+  if (record.messageKey === `${record.sessionId}:${createdMs}:${modelId}`) return undefined
+  return record.messageKey.slice(prefix.length) || undefined
+}
+
+const finiteNonNegativeOrZero = (value: unknown): number =>
+  isFiniteNonNegative(value) ? value : 0
+
+/** Map a persisted timeline JSONL row back into the plugin's internal `AssistantMessage` contract. */
+export function recordToAssistantMessage(record: LlmCallRecord): AssistantMessage | null {
+  if (typeof record.sessionId !== "string" || record.sessionId.length === 0) return null
+  if (typeof record.created !== "string") return null
+  const created = Date.parse(record.created)
+  if (!Number.isFinite(created)) return null
+
+  let completed: number | undefined
+  if (typeof record.completedAt === "string") {
+    const parsed = Date.parse(record.completedAt)
+    if (Number.isFinite(parsed)) completed = parsed
+  } else if (
+    record.isComplete &&
+    typeof record.durationMs === "number" &&
+    Number.isFinite(record.durationMs) &&
+    record.durationMs >= 0
+  ) {
+    completed = created + record.durationMs
+  }
+
+  const id = messageIdFromRecord(record, created)
+  const modelId = typeof record.modelId === "string" && record.modelId.length > 0 ? record.modelId : undefined
+  const providerId =
+    typeof record.providerId === "string" && record.providerId.length > 0 ? record.providerId : undefined
+  const finish = typeof record.finish === "string" && record.finish.length > 0 ? record.finish : undefined
+  const isSummary = record.skippedForMetrics ?? record.skippedForHit
+  const contextTokens = validContextTokens(record.contextTokens)
+
+  return {
+    ...(id ? { id, messageID: id } : {}),
+    role: "assistant",
+    sessionID: record.sessionId,
+    ...(modelId ? { modelID: modelId } : {}),
+    ...(providerId ? { providerID: providerId } : {}),
+    ...(isSummary ? { summary: true } : {}),
+    ...(finish ? { finish } : {}),
+    cost: finiteNonNegativeOrZero(record.cost),
+    time: completed !== undefined ? { created, completed } : { created },
+    tokens: {
+      input: finiteNonNegativeOrZero(record.input),
+      output: finiteNonNegativeOrZero(record.output),
+      reasoning: finiteNonNegativeOrZero(record.reasoning),
+      cache: {
+        read: finiteNonNegativeOrZero(record.cacheRead),
+        write: finiteNonNegativeOrZero(record.cacheWrite),
+      },
+    },
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+  }
 }
 
 export function assistantMessageToRecord(

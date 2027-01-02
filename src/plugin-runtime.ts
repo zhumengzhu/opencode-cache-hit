@@ -6,10 +6,18 @@ import { loadPluginConfig } from "./load-config.ts"
 import {
   invalidateStickyHistory,
   invalidateStickyMessage,
+  isCompleteDirectHistory,
+  messageIsStickyWorthy,
+  previewStickyHistory,
+  reconcileStickyHistory,
   recordLiveStickyMessage,
+  type SessionMessageLoadResult,
   type StickyHistoryStore,
 } from "./session-messages.ts"
+import { summarizeHistoryUsage } from "./stats.ts"
 import { createTimelineCollector } from "./timeline/collector.ts"
+import { resolveTimelineDir } from "./timeline/files.ts"
+import { createTimelineReader } from "./timeline/reader.ts"
 import { createToolTimingTracker } from "./tool-timing.ts"
 import type { AssistantMessage, TuiApi } from "./types.ts"
 
@@ -19,6 +27,11 @@ export type SessionBinding = {
   getConfig: () => PluginConfig
 }
 
+export type ReconcileHistoryOptions = {
+  mainHasStats?: boolean
+  isStale?: () => boolean
+}
+
 export type PluginRuntime = {
   readonly stickyStore: StickyHistoryStore
   readonly firstPartTracker: FirstPartTimeTracker
@@ -26,8 +39,31 @@ export type PluginRuntime = {
   seedTtftFromParts: (msg: AssistantMessage) => void
   sampleStream: (messageID: string) => void
   bindSession: (binding: SessionBinding) => () => void
+  previewSessionHistory: (sid: string, mirror: readonly AssistantMessage[]) => AssistantMessage[]
+  reconcileSessionHistory: (
+    sid: string,
+    result: SessionMessageLoadResult,
+    opts?: ReconcileHistoryOptions,
+  ) => Promise<AssistantMessage[] | null>
   onFirstPart: (cb: () => void) => () => void
   dispose: () => void
+}
+
+/**
+ * Determine whether a loaded session history may benefit from disk timeline
+ * backfill: skips brand-new empty sessions and normal sessions whose turns
+ * already carry non-input usage without tokenless completed replay rows.
+ */
+export function needsTimelineRehydration(
+  result: SessionMessageLoadResult,
+  mainHasStats: boolean,
+): boolean {
+  if (result.messages.length === 0 && isCompleteDirectHistory(result) && !mainHasStats) {
+    return false
+  }
+  const summary = summarizeHistoryUsage(result.messages)
+  if (!summary.hasNonInputUsage) return true
+  return summary.hasCompletedTokenlessReplay
 }
 
 /**
@@ -41,8 +77,13 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
   const fallbackConfig: PluginConfig = loadPluginConfig()
   let activeBinding: SessionBinding | undefined
   const currentConfig = () => activeBinding?.getConfig() ?? fallbackConfig
+  let disposed = false
   const firstPartListeners = new Set<() => void>()
   const stickyStore: StickyHistoryStore = new Map()
+  // Tracks only currently suspended disk-rehydration calls so mid-scan `session-deleted`
+  // or `dispose` cancels in-flight writes without keeping unbounded per-session state.
+  const activeLoads = new Map<string, Array<{ cancelled: boolean }>>()
+  const timelineReader = createTimelineReader()
 
   const firstPartTracker = createFirstPartTimeTracker()
   const toolTiming = createToolTimingTracker({
@@ -138,6 +179,10 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
 
   const unsubDeleted = api.event.on("session-deleted", (event) => {
     invalidateStickyHistory(stickyStore, event.sessionID)
+    const inflight = activeLoads.get(event.sessionID)
+    if (inflight) {
+      for (const token of inflight) token.cancelled = true
+    }
   })
 
   const unsubRemoved = api.event.on("message-removed", (event) => {
@@ -173,12 +218,64 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
     recordPart(event.messageID, event.field, at, "tui")
   })
 
+  const previewSessionHistory = (
+    sid: string,
+    mirror: readonly AssistantMessage[],
+  ): AssistantMessage[] => (sid ? previewStickyHistory(stickyStore, sid, mirror) : [])
+
+  const reconcileSessionHistory = async (
+    sid: string,
+    result: SessionMessageLoadResult,
+    opts?: ReconcileHistoryOptions,
+  ): Promise<AssistantMessage[] | null> => {
+    if (disposed || opts?.isStale?.()) return null
+    if (!sid) return result.messages
+
+    const timelineCfg = currentConfig().timeline
+    const complete = isCompleteDirectHistory(result)
+    let backfill: AssistantMessage[] | undefined
+
+    if (timelineCfg.enabled && needsTimelineRehydration(result, opts?.mainHasStats ?? false)) {
+      const logsDir = resolveTimelineDir(timelineCfg)
+      const token = { cancelled: false }
+      const list = activeLoads.get(sid) ?? []
+      list.push(token)
+      activeLoads.set(sid, list)
+
+      try {
+        const disk = await timelineReader.readSession(logsDir, sid)
+        if (disposed || token.cancelled || opts?.isStale?.()) return null
+        let appliedTtft = false
+        for (const pt of disk.firstPartTimes) {
+          if (firstPartTracker.seed(pt.messageId, pt.startTime, pt.source)) {
+            appliedTtft = true
+          }
+        }
+        if (appliedTtft) notifyFirstPart()
+        const worthy = disk.messages.filter(messageIsStickyWorthy)
+        if (worthy.length > 0) backfill = worthy
+      } finally {
+        const cur = activeLoads.get(sid)
+        if (cur) {
+          const remaining = cur.filter((t) => t !== token)
+          if (remaining.length > 0) activeLoads.set(sid, remaining)
+          else activeLoads.delete(sid)
+        }
+      }
+    }
+
+    if (disposed || opts?.isStale?.()) return null
+    return reconcileStickyHistory(stickyStore, sid, result.messages, complete, { backfill })
+  }
+
   return {
     stickyStore,
     firstPartTracker,
     instantSpeed,
     seedTtftFromParts,
     sampleStream,
+    previewSessionHistory,
+    reconcileSessionHistory,
     bindSession: (binding) => {
       activeBinding = binding
       return () => {
@@ -190,6 +287,12 @@ export function createPluginRuntime(api: TuiApi): PluginRuntime {
       return () => firstPartListeners.delete(cb)
     },
     dispose: () => {
+      disposed = true
+      for (const tokens of activeLoads.values()) {
+        for (const token of tokens) token.cancelled = true
+      }
+      activeLoads.clear()
+      timelineReader.clear()
       unsubMessage()
       unsubDeleted()
       unsubRemoved()

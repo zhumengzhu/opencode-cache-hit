@@ -238,7 +238,7 @@ Example values above; code defaults below (`enabled: false`, rotation `0` except
 1. Optional size roll **before** append.
 2. `appendFile` one JSON line.
 3. Optional line trim **after** append.
-4. Event-driven: `message` event → `handleMessage()` → fire-and-forget `appendFile`. No polling; within a single process, `handleMessage()` tracks the latest written content fingerprint (excluding `recordedAt`) per completed `messageKey` in a bounded FIFO map (4,096 entries, cleared on `dispose()`, preserved across `resetForRootChange()`). Identical completed duplicates after a successful append are skipped, while overlapping in-flight duplicates (before the prior append resolves), updated completed snapshots (e.g., late `ttftMs` or corrected `tokens` / `cost` / `finish`), and `flushIncomplete: true` mid-stream flushes may be appended. Readers (`timeline-dashboard.ts` and `plot-hit-rate.ts`, sharing `mergeRecordInto` in `src/timeline/dedupe.ts`) collapse duplicate `messageKey` lines by keeping the latest `recordedAt` and never letting an incomplete record replace a complete one.
+4. Event-driven: `message` event → `handleMessage()` → fire-and-forget `appendFile`. No polling; within a single process, `handleMessage()` tracks the latest written content fingerprint (excluding `recordedAt`) per completed `messageKey` in a bounded FIFO map (4,096 entries, cleared on `dispose()`, preserved across `resetForRootChange()`). Identical completed duplicates after a successful append are skipped, while overlapping in-flight duplicates (before the prior append resolves), updated completed snapshots (e.g., late `ttftMs` or corrected `tokens` / `cost` / `finish`), and `flushIncomplete: true` mid-stream flushes may be appended. Readers (`timeline-dashboard.ts`, `plot-hit-rate.ts`, and `src/timeline/reader.ts`, sharing `mergeRecordInto` in `src/timeline/dedupe.ts`) collapse duplicate `messageKey` lines by keeping the latest `recordedAt` and never letting an incomplete record replace a complete one.
 
 ## Rotation and retention
 
@@ -280,7 +280,7 @@ New filename after midnight; previous days remain until cleanup runs.
 
 - `message` event carries the full `Message` object. The collector subscribes directly — no polling, with per-process content-aware deduplication of identical completed `messageKey` snapshots via a bounded FIFO map (updated completed snapshots, `flushIncomplete: true` flushes, and concurrent-writer duplicates are collapsed on read; see § Write pipeline).
 - Switching main session: `PluginRuntime` stays bound to the mounted sidebar via `bindSession()` (owner-checked unbind prevents overlapping remounts from clobbering state), and does not call `resetForRootChange()` on root switches (kept on `TimelineCollector` for tests/manual clears). `toolTiming`, `itlTracker`, and `firstPartTime` stay alive across session switches for the plugin's lifetime (200-entry completed-first LRU caps on `toolTiming`/`itlTracker`, 500-entry FIFO cap on `firstPartTime` — once a `firstPartTime` entry is evicted, `generationDurationMs` falls back to `completed - created` and sidebar TTFT renders `—`); events for the new session arrive naturally. **`timeline` config** (including `enabled`, `toolSummary`, `dir`) is re-read from `cache-hit.json` on main session switch — same as `display` / `cacheTTL` / `dynamicPricing` / `cost`; edits mid-session without switching sessions require a plugin reload.
-- Restarts are safe: messages before startup were already written to JSONL in the previous session. No replay, no scan.
+- Restarts are safe: messages before startup were already written to JSONL in the previous session. When `timeline.enabled` is `true` and a loaded session's server history lacks non-input usage (e.g. tokenless ACP replay, input-only replay stubs, or mixed tokenless replay + live turns), `PluginRuntime.reconcileSessionHistory()` reads `timeline-*.jsonl*` via `timeline/reader.ts` (caching parsed records per `(filePath, mtimeMs, size)` and skipping brand-new empty sessions or normal sessions with aborted/error turns), merges backfill into `reconcileStickyHistory()` without fake `pending` flags so offline deletions never resurrect on complete snapshots, and seeds missing TTFT timestamps; otherwise no disk scan runs.
 
 ## Runtime wiring
 
@@ -355,6 +355,7 @@ The **Model Mix** panel below it ranks models by share of total tokens (input + 
 | `token-speed.ts` | Pure speed/TPOT calculations (`computeTokenSpeed`, `computeAvgTokenSpeed`, `computeTokenTpotMs`, `computeAvgTokenTpotMs`) |
 | `streaming-state.ts` | Streaming phase + **Now** window (`measureStreamingNow`) |
 | `stats.ts` | shared per-message hit % |
+| `timeline/reader.ts` | lazy cold-start session + TTFT rehydration from JSONL |
 | `plugin-runtime.ts` | owns plugin-lifetime event subscriptions, `stickyStore`, trackers, and `createTimelineCollector` |
 | `sidebar-host.tsx` | binds reactive UI state and `child-session-sync` to `PluginRuntime` |
 | `plugin.tsx` | creates `PluginRuntime` per `TuiApi` (disposes on V2 teardown) |
@@ -367,6 +368,7 @@ The **Model Mix** panel below it ranks models by share of total tokens (input + 
 | first-part tracker | `tests/first-part-time.test.ts` |
 | ITL tracker | `tests/itl-tracker.test.ts` |
 | writer / rotation / purge | `tests/timeline-writer.test.ts`, `timeline-rotation.test.ts` |
+| reader | `tests/timeline-reader.test.ts` |
 | collector | `tests/timeline-collector.test.ts` |
 
 ## Risks
